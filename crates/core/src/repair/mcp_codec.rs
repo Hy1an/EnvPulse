@@ -383,17 +383,34 @@ pub fn upsert_mcp(dialect: McpDialect, content: &str, spec: &CanonicalMcpSpec) -
             let root = CstRootNode::parse(&base, &ParseOptions::default())
                 .map_err(|e| anyhow::anyhow!("解析 OpenCode JSONC 失败: {e}"))?;
             let root_obj = ensure_root_object(&root)?;
-            let target_container =
-                if root_obj.get("mcp").is_none() && root_obj.get("mcpServers").is_some() {
-                    ensure_child_object(&root_obj, "mcpServers")?
-                } else {
-                    let mcp_obj = ensure_child_object(&root_obj, "mcp")?;
-                    if mcp_obj.get("servers").is_some() {
-                        ensure_child_object(&mcp_obj, "servers")?
+            let legacy_has_target = root_obj
+                .get("mcpServers")
+                .and_then(|p| p.object_value())
+                .and_then(|obj| obj.get(&spec.name))
+                .is_some();
+            let mcp_has_target = root_obj
+                .get("mcp")
+                .and_then(|p| p.object_value())
+                .is_some_and(|mcp_obj| {
+                    if let Some(servers) = mcp_obj.get("servers").and_then(|p| p.object_value()) {
+                        servers.get(&spec.name).is_some()
                     } else {
-                        mcp_obj
+                        mcp_obj.get(&spec.name).is_some()
                     }
-                };
+                });
+            let use_legacy = !mcp_has_target
+                && (legacy_has_target
+                    || (root_obj.get("mcp").is_none() && root_obj.get("mcpServers").is_some()));
+            let target_container = if use_legacy {
+                ensure_child_object(&root_obj, "mcpServers")?
+            } else {
+                let mcp_obj = ensure_child_object(&root_obj, "mcp")?;
+                if mcp_obj.get("servers").is_some() {
+                    ensure_child_object(&mcp_obj, "servers")?
+                } else {
+                    mcp_obj
+                }
+            };
             let val = spec_to_cst_value(spec, dialect);
             if let Some(prop) = target_container.get(&spec.name) {
                 prop.set_value(val);
@@ -663,18 +680,28 @@ pub fn read_mcp_spec(
             let Some(root) = jsonc_parser::parse_to_serde_value(body, &Default::default())? else {
                 return Ok(None);
             };
-            let Some(mcp_obj) = root
+            let entry = root
                 .get("mcp")
-                .or_else(|| root.get("mcpServers"))
                 .and_then(|v| v.as_object())
-            else {
-                return Ok(None);
-            };
-            let container = mcp_obj
-                .get("servers")
-                .and_then(|v| v.as_object())
-                .unwrap_or(mcp_obj);
-            let Some(entry) = container.get(name).and_then(|v| v.as_object()) else {
+                .and_then(|obj| {
+                    let container = obj
+                        .get("servers")
+                        .and_then(|v| v.as_object())
+                        .unwrap_or(obj);
+                    container.get(name).and_then(|v| v.as_object())
+                })
+                .or_else(|| {
+                    root.get("mcpServers")
+                        .and_then(|v| v.as_object())
+                        .and_then(|obj| {
+                            let container = obj
+                                .get("servers")
+                                .and_then(|v| v.as_object())
+                                .unwrap_or(obj);
+                            container.get(name).and_then(|v| v.as_object())
+                        })
+                });
+            let Some(entry) = entry else {
                 return Ok(None);
             };
             Ok(parse_json_mcp_spec(name, entry, true))

@@ -49,15 +49,7 @@ impl DirMeasureCache {
     }
 
     fn normalize_key(dir: &Path, hardlink_heavy: bool) -> (PathBuf, bool) {
-        let s = dir.to_string_lossy();
-        let norm = if cfg!(windows) {
-            s.replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_ascii_lowercase()
-        } else {
-            s.trim_end_matches('/').to_string()
-        };
-        (PathBuf::from(norm), hardlink_heavy)
+        (PathBuf::from(norm_path_str(dir)), hardlink_heavy)
     }
 
     pub fn get_or_measure<F>(&self, dir: &Path, hardlink_heavy: bool, compute: F) -> (u64, u64)
