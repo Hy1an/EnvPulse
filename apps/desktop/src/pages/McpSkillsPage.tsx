@@ -1,0 +1,1316 @@
+import { useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  ArrowUpRight,
+  FolderOpen,
+  FolderSearch,
+  KeyRound,
+  Layers,
+  Link2,
+  Sparkles,
+} from "lucide-react";
+import { BrandIcon } from "../components/BrandIcon";
+import { DiffPreviewModal } from "../components/DiffPreviewModal";
+import {
+  AppModal,
+  AppTooltip,
+  EmptySkillsIllustration,
+  GlossaryTerm,
+  iconBoxCls,
+  NoticeBanner,
+} from "../components/Visuals";
+import type {
+  CanonicalMcpSpec,
+  FixPlan,
+  FullScanReport,
+  McpHealthStatus,
+  McpServerHealth,
+  McpSyncOp,
+  SkillHealth,
+  SupportLevel,
+  VerifyStatus,
+} from "../types";
+import { maskPath } from "../utils";
+
+type ViewMode = "library" | "by_agent";
+
+function mcpStatusTip(status: McpHealthStatus, detail?: string): string {
+  const base = (() => {
+    switch (status) {
+      case "Healthy":
+        return "可执行命令或远程 URL 已就绪，环境变量完整，Agent 可正常加载此 MCP 服务。";
+      case "MissingEnv":
+        return "该 MCP 依赖的环境变量（如 API Key / Token）当前为空或未设置，启动后可能鉴权失败；可点击右侧「补全环境变量」安全写入。";
+      case "BrokenCommand":
+        return "在系统 PATH 中找不到该 MCP 的启动命令（如 npx / uvx / 可执行文件），请确认对应运行时已安装或绝对路径有效。";
+      case "LocalProxyRisk":
+        return "该 MCP 指向本机回环地址（127.0.0.1 / localhost），但当前缺少 NO_PROXY 回环放行，请求可能被本地代理软件劫持返回 502。";
+      case "ParseError":
+        return "配置文件存在语法错误或缺少 command / url 字段，宿主无法解析加载此 MCP 服务。";
+    }
+  })();
+  return detail ? `${detail}\n${base}` : base;
+}
+
+function mcpStatusMeta(status: McpHealthStatus, isDark: boolean) {
+  switch (status) {
+    case "Healthy":
+      return {
+        label: "正常",
+        cls: isDark
+          ? "bg-emerald-400/15 text-emerald-300"
+          : "bg-emerald-50 text-emerald-700",
+      };
+    case "BrokenCommand":
+    case "ParseError":
+      return {
+        label: status === "BrokenCommand" ? "命令缺失" : "语法错误",
+        cls: isDark
+          ? "bg-red-400/15 text-red-300"
+          : "bg-red-50 text-red-700",
+      };
+    case "MissingEnv":
+    case "LocalProxyRisk":
+      return {
+        label: status === "MissingEnv" ? "环境变量缺失" : "回环代理风险",
+        cls: isDark
+          ? "bg-amber-400/15 text-amber-300"
+          : "bg-amber-50 text-amber-700",
+      };
+  }
+}
+
+function buildCanonicalSpec(m: McpServerHealth): CanonicalMcpSpec {
+  if (m.spec) return m.spec;
+  const raw = m.command_or_url.trim();
+  if (raw.startsWith("http://") || raw.startsWith("https://")) {
+    return {
+      name: m.server_name,
+      transport: { type: "http", url: raw, headers: {} },
+      enabled: true,
+    };
+  }
+  return {
+    name: m.server_name,
+    transport: { type: "stdio", command: raw, args: [], env: {} },
+    enabled: true,
+  };
+}
+
+type PendingPlanAction =
+  | {
+      kind: "mcp";
+      plan: FixPlan;
+      targetAgentId: string;
+      op: McpSyncOp;
+    }
+  | {
+      kind: "skill";
+      plan: FixPlan;
+      opKind: "promote" | "link" | "unlink";
+      skillName: string;
+      targetAgentId?: string;
+      sourceDir?: string;
+    }
+  | {
+      kind: "unify";
+      plan: FixPlan;
+      skillName: string;
+      baselineSourceDir: string;
+      targetAgentIds: string[];
+    };
+
+export function McpSkillsPage({
+  report,
+  sharedSkillsDir,
+  searchQuery = "",
+  privacyMask,
+  onAfterMutate,
+  isDark,
+  cardCls,
+  subtleCls,
+  dividerCls,
+  ghostBtnCls,
+  primaryBtnCls,
+  textSecondary,
+  textMuted,
+}: {
+  report: FullScanReport;
+  sharedSkillsDir?: string;
+  searchQuery?: string;
+  privacyMask: boolean;
+  onAfterMutate: () => Promise<void>;
+  isDark: boolean;
+  cardCls: string;
+  subtleCls: string;
+  dividerCls: string;
+  ghostBtnCls: string;
+  primaryBtnCls: string;
+  textSecondary: string;
+  textMuted: string;
+}) {
+  const [viewMode, setViewMode] = useState<ViewMode>("library");
+  const [customDir, setCustomDir] = useState("");
+  const [customSkills, setCustomSkills] = useState<SkillHealth[]>([]);
+  const [customScanned, setCustomScanned] = useState(false);
+
+  const [pendingAction, setPendingAction] = useState<PendingPlanAction | null>(
+    null,
+  );
+  const [applying, setApplying] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<VerifyStatus | null>(null);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  // 补全环境变量弹窗
+  const [envModal, setEnvModal] = useState<{
+    mcp: McpServerHealth;
+    keyName: string;
+    valueText: string;
+  } | null>(null);
+
+  // 统一为共享链接弹窗
+  const [unifyModal, setUnifyModal] = useState<{
+    skillName: string;
+    candidates: SkillHealth[];
+    selectedBaselinePath: string;
+  } | null>(null);
+
+  const installedAgents = useMemo(() => {
+    const mcpCapable = report.snapshot.tools.filter(
+      (t) =>
+        t.mcp_capable ??
+        [
+          "claude_code",
+          "codex",
+          "opencode",
+          "antigravity",
+          "gemini_cli",
+          "cursor",
+          "windsurf",
+          "qwen_code",
+          "copilot_cli",
+          "kiro",
+          "codebuddy",
+        ].includes(t.tool_id),
+    );
+    const map = new Map<
+      string,
+      { id: string; name: string; support: SupportLevel }
+    >();
+    for (const t of mcpCapable) {
+      map.set(t.tool_id, {
+        id: t.tool_id,
+        name: t.display_name,
+        support: t.support_level,
+      });
+    }
+    for (const m of report.mcp_skill_report.mcp_servers) {
+      if (!map.has(m.agent_id)) {
+        map.set(m.agent_id, {
+          id: m.agent_id,
+          name: m.agent_name,
+          support: "Basic",
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [report]);
+
+  const skillCapableAgents = useMemo(() => {
+    return report.snapshot.tools
+      .filter(
+        (t) =>
+          t.skills_capable ??
+          [
+            "claude_code",
+            "codex",
+            "opencode",
+            "antigravity",
+            "cursor",
+            "gemini_cli",
+            "windsurf",
+            "qwen_code",
+            "copilot_cli",
+            "kiro",
+            "codebuddy",
+            "pi",
+            "droid",
+            "kimi_code",
+          ].includes(t.tool_id),
+      )
+      .map((t) => ({ id: t.tool_id, name: t.display_name }));
+  }, [report]);
+
+  const mergedMcps = useMemo(() => {
+    const byName = new Map<
+      string,
+      {
+        server_name: string;
+        command_or_url: string;
+        worstStatus: McpHealthStatus;
+        sample: McpServerHealth;
+        byAgent: Map<string, McpServerHealth>;
+      }
+    >();
+
+    const rank = (s: McpHealthStatus) =>
+      s === "Healthy"
+        ? 0
+        : s === "MissingEnv" || s === "LocalProxyRisk"
+          ? 1
+          : 2;
+
+    for (const m of report.mcp_skill_report.mcp_servers) {
+      const existing = byName.get(m.server_name);
+      if (!existing) {
+        const agentMap = new Map<string, McpServerHealth>();
+        agentMap.set(m.agent_id, m);
+        byName.set(m.server_name, {
+          server_name: m.server_name,
+          command_or_url: m.command_or_url,
+          worstStatus: m.status,
+          sample: m,
+          byAgent: agentMap,
+        });
+      } else {
+        existing.byAgent.set(m.agent_id, m);
+        if (rank(m.status) > rank(existing.worstStatus)) {
+          existing.worstStatus = m.status;
+        }
+      }
+    }
+    return Array.from(byName.values());
+  }, [report]);
+
+  const allSkills = useMemo(
+    () => [...report.mcp_skill_report.skills, ...customSkills],
+    [report.mcp_skill_report.skills, customSkills],
+  );
+  const sharedSkills = useMemo(
+    () => report.shared_skills ?? [],
+    [report.shared_skills],
+  );
+  const sharedSkillNames = useMemo(
+    () => new Set(sharedSkills.map((s) => s.name)),
+    [sharedSkills],
+  );
+  const fullSupportAgentIds = useMemo(
+    () =>
+      new Set(
+        installedAgents
+          .filter((a) => a.support === "Full")
+          .map((a) => a.id),
+      ),
+    [installedAgents],
+  );
+
+  const q = searchQuery.trim().toLowerCase();
+
+  const filteredMergedMcps = useMemo(() => {
+    if (!q) return mergedMcps;
+    return mergedMcps.filter(
+      (entry) =>
+        entry.server_name.toLowerCase().includes(q) ||
+        entry.command_or_url.toLowerCase().includes(q) ||
+        Array.from(entry.byAgent.values()).some(
+          (m) =>
+            m.agent_name.toLowerCase().includes(q) ||
+            m.agent_id.toLowerCase().includes(q) ||
+            m.detail.toLowerCase().includes(q),
+        ),
+    );
+  }, [mergedMcps, q]);
+
+  const filteredAgentMcps = useMemo(() => {
+    if (!q) return report.mcp_skill_report.mcp_servers;
+    return report.mcp_skill_report.mcp_servers.filter(
+      (m) =>
+        m.server_name.toLowerCase().includes(q) ||
+        m.agent_name.toLowerCase().includes(q) ||
+        m.agent_id.toLowerCase().includes(q) ||
+        m.command_or_url.toLowerCase().includes(q) ||
+        m.detail.toLowerCase().includes(q),
+    );
+  }, [report.mcp_skill_report.mcp_servers, q]);
+
+  // 按 skill_name 聚合 Skills，用于展示跨 Agent 同步与漂移
+  const groupedSkills = useMemo(() => {
+    const map = new Map<string, SkillHealth[]>();
+    for (const sk of allSkills) {
+      const arr = map.get(sk.skill_name) ?? [];
+      arr.push(sk);
+      map.set(sk.skill_name, arr);
+    }
+    for (const sh of sharedSkills) {
+      if (!map.has(sh.name)) {
+        map.set(sh.name, []);
+      }
+    }
+    const all = Array.from(map.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    );
+    if (!q) return all;
+    return all.filter(
+      ([name, instances]) =>
+        name.toLowerCase().includes(q) ||
+        instances.some(
+          (sk) =>
+            sk.agent_name.toLowerCase().includes(q) ||
+            sk.path.toLowerCase().includes(q) ||
+            sk.detail.toLowerCase().includes(q),
+        ),
+    );
+  }, [allSkills, sharedSkills, q]);
+
+  const handleScanCustomDir = async () => {
+    if (!customDir.trim()) return;
+    try {
+      const res = await invoke<SkillHealth[]>("scan_custom_skills_cmd", {
+        dir: customDir.trim(),
+      });
+      setCustomSkills(res);
+      setCustomScanned(true);
+    } catch (e) {
+      setActionErr(`扫描自定义目录失败：${String(e)}`);
+    }
+  };
+
+  const handleOpenSharedDir = async () => {
+    try {
+      const dir =
+        sharedSkillsDir?.trim() ||
+        (await invoke<string>("get_default_shared_skills_dir_cmd"));
+      if (dir) {
+        await revealItemInDir(dir);
+      }
+    } catch (e) {
+      setActionErr(`打开共享库目录失败：${String(e)}`);
+    }
+  };
+
+  const handleToggleMcpAgent = async (
+    entry: (typeof mergedMcps)[number],
+    ag: { id: string; name: string; support: SupportLevel },
+  ) => {
+    if (ag.support !== "Full") return;
+    setActionErr(null);
+    setModalErr(null);
+    setVerifyResult(null);
+    const existing = entry.byAgent.get(ag.id);
+    const op: McpSyncOp = existing
+      ? { op: "disable", mcp_name: entry.server_name }
+      : { op: "enable", spec: buildCanonicalSpec(entry.sample) };
+    try {
+      const plan = await invoke<FixPlan>("plan_mcp_sync_cmd", {
+        targetAgentId: ag.id,
+        op,
+      });
+      setPendingAction({ kind: "mcp", plan, targetAgentId: ag.id, op });
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  };
+
+  const handleOpenPatchEnv = (m: McpServerHealth) => {
+    const matched = m.detail.match(/\$\{([A-Za-z0-9_]+)\}|环境变量\s+([A-Za-z0-9_]+)/);
+    const guessKey = matched?.[1] || matched?.[2] || "API_KEY";
+    setEnvModal({ mcp: m, keyName: guessKey, valueText: "" });
+  };
+
+  const handlePlanPatchEnv = async () => {
+    if (!envModal || !envModal.keyName.trim()) return;
+    setActionErr(null);
+    setModalErr(null);
+    setVerifyResult(null);
+    const op: McpSyncOp = {
+      op: "patch_env",
+      mcp_name: envModal.mcp.server_name,
+      env_updates: { [envModal.keyName.trim()]: envModal.valueText },
+    };
+    try {
+      const plan = await invoke<FixPlan>("plan_mcp_sync_cmd", {
+        targetAgentId: envModal.mcp.agent_id,
+        op,
+      });
+      setEnvModal(null);
+      setPendingAction({
+        kind: "mcp",
+        plan,
+        targetAgentId: envModal.mcp.agent_id,
+        op,
+      });
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  };
+
+  const handleSkillAction = async (
+    opKind: "promote" | "link" | "unlink",
+    skillName: string,
+    targetAgentId?: string,
+    sourceDir?: string,
+  ) => {
+    setActionErr(null);
+    setModalErr(null);
+    setVerifyResult(null);
+    try {
+      const plan = await invoke<FixPlan>("plan_skill_sync_cmd", {
+        opKind,
+        skillName,
+        targetAgentId: targetAgentId ?? null,
+        sourceDir: sourceDir ?? null,
+        sharedDir: sharedSkillsDir?.trim() || null,
+      });
+      setPendingAction({
+        kind: "skill",
+        plan,
+        opKind,
+        skillName,
+        targetAgentId,
+        sourceDir,
+      });
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  };
+
+  const handlePlanUnify = async () => {
+    if (!unifyModal || !unifyModal.selectedBaselinePath) return;
+    setActionErr(null);
+    setModalErr(null);
+    setVerifyResult(null);
+    const targetIds = Array.from(
+      new Set(
+        unifyModal.candidates
+          .map((c) => c.agent_id)
+          .filter((id) => id !== "custom_dir" && id !== "shared_agents_skills"),
+      ),
+    );
+    if (targetIds.length === 0) {
+      setActionErr(
+        "当前没有可统一的目标 Agent 副本（自定义目录中的 Skill 请直接点击「导入共享库」）",
+      );
+      setUnifyModal(null);
+      return;
+    }
+    try {
+      const plan = await invoke<FixPlan>("plan_unify_skill_cmd", {
+        skillName: unifyModal.skillName,
+        baselineSourceDir: unifyModal.selectedBaselinePath,
+        targetAgentIds: targetIds,
+        sharedDir: sharedSkillsDir?.trim() || null,
+      });
+      const baseline = unifyModal.selectedBaselinePath;
+      const skillName = unifyModal.skillName;
+      setUnifyModal(null);
+      setPendingAction({
+        kind: "unify",
+        plan,
+        skillName,
+        baselineSourceDir: baseline,
+        targetAgentIds: targetIds,
+      });
+    } catch (e) {
+      setActionErr(String(e));
+    }
+  };
+
+  const handleApplyPending = async () => {
+    if (!pendingAction || applying) return;
+    setApplying(true);
+    setModalErr(null);
+    try {
+      let res: VerifyStatus;
+      if (pendingAction.kind === "mcp") {
+        res = await invoke<VerifyStatus>("apply_mcp_sync_cmd", {
+          planId: pendingAction.plan.plan_id,
+          targetAgentId: pendingAction.targetAgentId,
+          op: pendingAction.op,
+        });
+      } else if (pendingAction.kind === "skill") {
+        res = await invoke<VerifyStatus>("apply_skill_sync_cmd", {
+          planId: pendingAction.plan.plan_id,
+          opKind: pendingAction.opKind,
+          skillName: pendingAction.skillName,
+          targetAgentId: pendingAction.targetAgentId ?? null,
+          sourceDir: pendingAction.sourceDir ?? null,
+          sharedDir: sharedSkillsDir?.trim() || null,
+        });
+      } else {
+        res = await invoke<VerifyStatus>("apply_unify_skill_cmd", {
+          planId: pendingAction.plan.plan_id,
+          skillName: pendingAction.skillName,
+          baselineSourceDir: pendingAction.baselineSourceDir,
+          targetAgentIds: pendingAction.targetAgentIds,
+          sharedDir: sharedSkillsDir?.trim() || null,
+        });
+      }
+      setVerifyResult(res);
+      if (res.status === "passed") {
+        await onAfterMutate();
+      }
+    } catch (e) {
+      setModalErr(String(e));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* 顶部 Magpie 风格分段切换器 */}
+      <div className="flex items-center justify-between gap-3">
+        <div
+          className={`inline-flex rounded-lg border p-1 ${
+            isDark
+              ? "border-white/[0.07] bg-[#131316]"
+              : "border-zinc-200/70 bg-white"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setViewMode("library")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === "library"
+                ? subtleCls
+                : `${textMuted} hover:opacity-80`
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>资源库视图（跨端同步）</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("by_agent")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === "by_agent"
+                ? subtleCls
+                : `${textMuted} hover:opacity-80`
+            }`}
+          >
+            <span>按 Agent 视图</span>
+          </button>
+        </div>
+
+        <span className={`text-xs tabular-nums ${textMuted}`}>
+          MCP {report.mcp_skill_report.mcp_servers.length} · Skills{" "}
+          {allSkills.length} · 共享源库 {sharedSkills.length}
+        </span>
+      </div>
+
+      {actionErr && (
+        <NoticeBanner
+          tone="danger"
+          isDark={isDark}
+          onClose={() => setActionErr(null)}
+        >
+          操作未执行：{actionErr}
+        </NoticeBanner>
+      )}
+
+      {(report.mcp_skill_report.config_errors?.length ?? 0) > 0 && (
+        <NoticeBanner tone="warn" isDark={isDark}>
+          <div className="space-y-1">
+            <div className="font-semibold">
+              检测到 {report.mcp_skill_report.config_errors!.length} 处 MCP 配置文件存在语法错误：
+            </div>
+            {report.mcp_skill_report.config_errors!.map((ce, i) => (
+              <div
+                key={i}
+                className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+              >
+                <span className="truncate">
+                  {ce.agent_name}（{maskPath(ce.config_path, privacyMask)}）：{ce.detail}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => revealItemInDir(ce.config_path)}
+                  className="shrink-0 underline opacity-85 hover:opacity-100"
+                >
+                  打开所在位置
+                </button>
+              </div>
+            ))}
+          </div>
+        </NoticeBanner>
+      )}
+
+      {/* MCP 区域 */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[13px] font-semibold">MCP Server 跨端分发</h3>
+          <span className={`text-[11px] ${textMuted}`}>
+            点击胶囊可一键同步/移除（仅对 Full 支持 Agent 开放写入）
+          </span>
+        </div>
+
+        {report.mcp_skill_report.mcp_servers.length === 0 ? (
+          <div className={`${cardCls} p-6 text-center text-xs ${textMuted}`}>
+            未扫描到 MCP Server 配置。
+          </div>
+        ) : viewMode === "library" ? (
+          filteredMergedMcps.length === 0 ? (
+            <div className={`${cardCls} p-6 text-center text-xs ${textMuted}`}>
+              未找到匹配 “{searchQuery}” 的 MCP Server。
+            </div>
+          ) : (
+            <div className={`${cardCls} divide-y ${dividerCls}`}>
+              {filteredMergedMcps.map((entry) => {
+                const st = mcpStatusMeta(entry.worstStatus, isDark);
+                const missingEnvMatch = Array.from(entry.byAgent.values()).find(
+                  (m) =>
+                    m.status === "MissingEnv" &&
+                    fullSupportAgentIds.has(m.agent_id),
+                );
+
+              return (
+                <div
+                  key={entry.server_name}
+                  className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">
+                        {entry.server_name}
+                      </span>
+                      <AppTooltip
+                        isDark={isDark}
+                        content={mcpStatusTip(
+                          entry.worstStatus,
+                          entry.sample.detail,
+                        )}
+                      >
+                        <span
+                          className={`shrink-0 cursor-help rounded px-2 py-0.5 text-xs font-semibold ${st.cls}`}
+                        >
+                          {st.label}
+                        </span>
+                      </AppTooltip>
+                      {missingEnvMatch && (
+                        <AppTooltip
+                          isDark={isDark}
+                          content="打开安全填表弹窗并生成 Diff 预览，写入前自动备份快照，支持一键回滚。"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPatchEnv(missingEnvMatch)}
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            <span>补全环境变量</span>
+                          </button>
+                        </AppTooltip>
+                      )}
+                    </div>
+                    <div
+                      className={`select-text truncate font-mono text-xs ${textMuted}`}
+                    >
+                      {maskPath(entry.command_or_url || "-", privacyMask)}
+                    </div>
+                  </div>
+
+                  {/* 右侧：可点击的 Agent 品牌图标胶囊 */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {installedAgents.map((ag) => {
+                      const match = entry.byAgent.get(ag.id);
+                      const isHealthy = match?.status === "Healthy";
+                      const isWarn = match && match.status !== "Healthy";
+                      const canWrite = ag.support === "Full";
+
+                      const dotCls = isHealthy
+                        ? "bg-emerald-400"
+                        : isWarn
+                          ? "bg-amber-400"
+                          : isDark
+                            ? "bg-zinc-600"
+                            : "bg-zinc-300";
+
+                      const tooltip = match
+                        ? `${ag.name} · ${match.detail}\n配置: ${maskPath(
+                            match.config_path,
+                            privacyMask,
+                          )}${canWrite ? "\n点击从该 Agent 移除" : "\n仅只读（非 Full 支持）"}`
+                        : `${ag.name} · 未接入此 MCP${
+                            canWrite ? "\n点击一键同步至此 Agent" : "\n仅只读（非 Full 支持）"
+                          }`;
+
+                      return (
+                        <AppTooltip key={ag.id} isDark={isDark} content={tooltip}>
+                          <button
+                            type="button"
+                            disabled={!canWrite}
+                            onClick={() => void handleToggleMcpAgent(entry, ag)}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition ${
+                              canWrite ? "cursor-pointer" : "cursor-not-allowed"
+                            } ${
+                              match
+                                ? isDark
+                                  ? "border-white/[0.12] bg-[#1A1A1F] text-zinc-200 hover:border-white/[0.25]"
+                                  : "border-zinc-300/80 bg-white text-zinc-800 hover:border-zinc-500"
+                                : isDark
+                                  ? "border-white/[0.04] bg-white/[0.02] text-zinc-500 opacity-55 hover:opacity-90"
+                                  : "border-zinc-200/60 bg-zinc-50 text-zinc-400 opacity-65 hover:opacity-95"
+                            }`}
+                          >
+                            <BrandIcon id={ag.id} name={ag.name} size={16} />
+                            <span className="text-[11px] font-semibold">
+                              {ag.name}
+                            </span>
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${dotCls}`}
+                            />
+                          </button>
+                        </AppTooltip>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            </div>
+          )
+        ) : filteredAgentMcps.length === 0 ? (
+          <div className={`${cardCls} p-6 text-center text-xs ${textMuted}`}>
+            未找到匹配 “{searchQuery}” 的 MCP Server。
+          </div>
+        ) : (
+          <div className={`${cardCls} divide-y ${dividerCls} px-4`}>
+            {filteredAgentMcps.map((m, i) => {
+              const st = mcpStatusMeta(m.status, isDark);
+              const canWriteEnv = fullSupportAgentIds.has(m.agent_id);
+              return (
+                <div
+                  key={i}
+                  className="flex items-center justify-between gap-3 py-3 text-xs"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <div
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconBoxCls(isDark)}`}
+                    >
+                      <BrandIcon id={m.agent_id} name={m.agent_name} size={19} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{m.agent_name}</span>
+                        <span className={textMuted}>/</span>
+                        <span className="font-semibold">{m.server_name}</span>
+                      </div>
+                      <div className={`mt-0.5 truncate ${textMuted}`}>
+                        <span className="select-text font-mono">
+                          {maskPath(m.command_or_url, privacyMask)}
+                        </span>{" "}
+                        · {m.detail}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {m.status === "MissingEnv" && (
+                      <AppTooltip
+                        isDark={isDark}
+                        content={
+                          canWriteEnv
+                            ? "打开安全填表弹窗并生成 Diff 预览，写入前自动备份快照，支持一键回滚。"
+                            : "仅支持 Full 兼容级别 Agent 自动写入环境变量（请手动前往配置补全）。"
+                        }
+                      >
+                        <button
+                          type="button"
+                          disabled={!canWriteEnv}
+                          onClick={() => handleOpenPatchEnv(m)}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${ghostBtnCls}`}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          <span>补全变量</span>
+                        </button>
+                      </AppTooltip>
+                    )}
+                    <AppTooltip
+                      isDark={isDark}
+                      content={mcpStatusTip(m.status, m.detail)}
+                    >
+                      <span
+                        className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${st.cls}`}
+                      >
+                        {st.label}
+                      </span>
+                    </AppTooltip>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Skills 共享资产库与分发 */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-[13px] font-semibold">
+            Skills 共享资产库与零拷贝分发
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenSharedDir}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${ghostBtnCls}`}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>打开共享库</span>
+            </button>
+            <input
+              type="text"
+              value={customDir}
+              onChange={(e) => setCustomDir(e.target.value)}
+              placeholder="输入自定义 Skills 目录..."
+              className={`w-56 rounded-lg border px-2.5 py-1 text-xs outline-none ${
+                isDark
+                  ? "border-white/[0.07] bg-[#131316] text-zinc-100 placeholder:text-zinc-500"
+                  : "border-zinc-200/70 bg-white text-zinc-900 placeholder:text-zinc-400"
+              }`}
+            />
+            <button
+              type="button"
+              onClick={handleScanCustomDir}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${ghostBtnCls}`}
+            >
+              <FolderSearch className="h-3.5 w-3.5" />
+              <span>扫描自定义目录</span>
+            </button>
+          </div>
+        </div>
+
+        {groupedSkills.length === 0 ? (
+          <div
+            className={`${cardCls} flex flex-col items-center justify-center gap-2.5 p-7 text-center`}
+          >
+            <EmptySkillsIllustration isDark={isDark} />
+            <div>
+              <div className="text-[13px] font-semibold">
+                {customScanned
+                  ? "指定目录下未发现规范的 Skill（需含 SKILL.md）"
+                  : "当前 Agent 目录与共享源库暂未发现 Skill"}
+              </div>
+              <div className={`mt-1 text-xs ${textMuted}`}>
+                可将 Skill 目录放入共享库或通过上方「扫描自定义目录」导入
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={`${cardCls} divide-y ${dividerCls} px-4`}>
+            {groupedSkills.map(([skillName, instances]) => {
+              const inShared = sharedSkillNames.has(skillName);
+              const sharedEntry = sharedSkills.find((s) => s.name === skillName);
+              const hasDrift = instances.some((s) => s.version_drifted);
+              const standaloneCount = instances.filter((s) => !s.is_link).length;
+              const sampleSha =
+                sharedEntry?.content_sha256 ??
+                instances.find((s) => s.content_sha256)?.content_sha256 ??
+                null;
+              const firstCandidate = instances[0];
+
+              return (
+                <div
+                  key={skillName}
+                  className="flex flex-wrap items-center justify-between gap-4 py-3 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-semibold">
+                        {skillName}
+                      </span>
+                      {inShared && (
+                        <AppTooltip
+                          isDark={isDark}
+                          content="已纳管至共享 Skills 资产库，可通过符号链接 / NTFS 联接同步分发至各 Agent，修改一处全端生效。"
+                        >
+                          <span
+                            className={`cursor-help rounded px-2 py-0.5 text-xs font-semibold ${
+                              isDark
+                                ? "bg-emerald-400/15 text-emerald-300"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            已入共享库
+                          </span>
+                        </AppTooltip>
+                      )}
+                      {sampleSha && (
+                        <AppTooltip
+                          isDark={isDark}
+                          content="基于目录内全部文件规范化计算的内容 SHA-256 摘要，用于精准比对各 Agent 下副本是否一致。"
+                        >
+                          <span
+                            className={`cursor-help rounded px-2 py-0.5 font-mono text-xs ${subtleCls} ${textSecondary}`}
+                          >
+                            #{sampleSha.slice(0, 8)}
+                          </span>
+                        </AppTooltip>
+                      )}
+                      {hasDrift && (
+                        <AppTooltip
+                          isDark={isDark}
+                          content="检测到部分 Agent 目录下的同名 Skill 内容哈希不一致（版本分叉），可点击右侧「统一为共享链接」一键对齐。"
+                        >
+                          <span
+                            className={`cursor-help rounded px-2 py-0.5 text-xs font-semibold ${
+                              isDark
+                                ? "bg-amber-400/15 text-amber-300"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            <GlossaryTerm term="版本漂移" isDark={isDark} />
+                          </span>
+                        </AppTooltip>
+                      )}
+                      {!inShared && firstCandidate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSkillAction(
+                              "promote",
+                              skillName,
+                              undefined,
+                              firstCandidate.path,
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${ghostBtnCls}`}
+                        >
+                          <ArrowUpRight className="h-3 w-3" />
+                          <span>导入共享库</span>
+                        </button>
+                      )}
+                      {(hasDrift || standaloneCount > 1) &&
+                        instances.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setUnifyModal({
+                                skillName,
+                                candidates: instances,
+                                selectedBaselinePath:
+                                  sharedEntry?.path ?? instances[0].path,
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${primaryBtnCls}`}
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>统一为共享链接</span>
+                          </button>
+                        )}
+                    </div>
+
+                    <div className={`flex flex-wrap gap-2 text-[11px] ${textMuted}`}>
+                      {instances.map((sk, idx) => (
+                        <span key={idx} className="inline-flex items-center gap-1">
+                          <span>{sk.agent_name}</span>
+                          <span
+                            className={`rounded px-1 ${
+                              sk.broken_link
+                                ? isDark
+                                  ? "bg-red-400/15 text-red-300"
+                                  : "bg-red-50 text-red-700"
+                                : sk.is_link
+                                  ? isDark
+                                    ? "bg-sky-400/15 text-sky-300"
+                                    : "bg-sky-50 text-sky-700"
+                                  : subtleCls
+                            }`}
+                          >
+                            {sk.broken_link ? (
+                              "断链"
+                            ) : sk.is_link ? (
+                              <>
+                                <GlossaryTerm term="Junction" isDark={isDark} />/Symlink
+                              </>
+                            ) : (
+                              "独立副本"
+                            )}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 右侧：Agent 链接状态胶囊（点击建链/拆链/修复断链） */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {skillCapableAgents.map((ag) => {
+                      const inst = instances.find((s) => s.agent_id === ag.id);
+                      const isBrokenLink = Boolean(inst?.is_link && inst.broken_link);
+                      const isLinked = Boolean(inst?.is_link && !inst.broken_link);
+                      const isStandalone = Boolean(inst && !inst.is_link);
+                      const canClick =
+                        isLinked ||
+                        isBrokenLink ||
+                        (inShared && !inst) ||
+                        (inShared && isStandalone);
+
+                      const dotCls = isBrokenLink
+                        ? "bg-red-400"
+                        : isLinked
+                          ? "bg-sky-400"
+                          : isStandalone
+                            ? "bg-emerald-400"
+                            : isDark
+                              ? "bg-zinc-600"
+                              : "bg-zinc-300";
+
+                      const tip = isBrokenLink
+                        ? `${ag.name} · 链接已断裂（目标缺失）${
+                            inShared
+                              ? "\n点击重新链接至共享源库（或先拆链清理）"
+                              : "\n点击安全移除失效断链"
+                          }`
+                        : isLinked
+                          ? `${ag.name} · 已通过链接复用\n点击安全解除链接（共享源库不受影响）`
+                          : isStandalone
+                            ? `${ag.name} · 独立副本${
+                                inShared
+                                  ? "\n点击备份旧副本并切换为共享链接"
+                                  : "\n请先点击左侧「导入共享库」"
+                              }`
+                            : `${ag.name} · 未安装此 Skill${
+                                inShared
+                                  ? "\n点击通过链接零拷贝接入"
+                                  : "\n请先导入共享库"
+                              }`;
+
+                      return (
+                        <AppTooltip key={ag.id} isDark={isDark} content={tip}>
+                          <button
+                            type="button"
+                            disabled={!canClick}
+                            onClick={() => {
+                              if (isBrokenLink) {
+                                void handleSkillAction(
+                                  inShared ? "link" : "unlink",
+                                  skillName,
+                                  ag.id,
+                                );
+                              } else if (isLinked) {
+                                void handleSkillAction(
+                                  "unlink",
+                                  skillName,
+                                  ag.id,
+                                );
+                              } else if (inShared) {
+                                void handleSkillAction(
+                                  "link",
+                                  skillName,
+                                  ag.id,
+                                );
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition ${
+                              canClick ? "cursor-pointer" : "cursor-not-allowed"
+                            } ${
+                              inst
+                                ? isDark
+                                  ? "border-white/[0.12] bg-[#1A1A1F] text-zinc-200 hover:border-white/[0.25]"
+                                  : "border-zinc-300/80 bg-white text-zinc-800 hover:border-zinc-500"
+                                : isDark
+                                  ? "border-white/[0.04] bg-white/[0.02] text-zinc-500 opacity-55 hover:opacity-90"
+                                  : "border-zinc-200/60 bg-zinc-50 text-zinc-400 opacity-65 hover:opacity-95"
+                            }`}
+                          >
+                            <BrandIcon id={ag.id} name={ag.name} size={16} />
+                            <span className="text-[11px] font-semibold">
+                              {ag.name}
+                            </span>
+                            {isLinked && (
+                              <Link2 className="h-2.5 w-2.5 text-sky-400" />
+                            )}
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${dotCls}`}
+                            />
+                          </button>
+                        </AppTooltip>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 补全环境变量弹窗 */}
+      <AppModal
+        open={Boolean(envModal)}
+        onOpenChange={(open) => {
+          if (!open) setEnvModal(null);
+        }}
+        isDark={isDark}
+        maxWidthClass="max-w-md"
+      >
+        {envModal && (
+          <div className="space-y-4 p-5 text-xs">
+            <div>
+              <h3 className="text-sm font-semibold">
+                补全 MCP「{envModal.mcp.server_name}」环境变量
+              </h3>
+              <p className={`mt-1 ${textMuted}`}>
+                写入前将在 Diff 预览中自动打码 KEY/TOKEN/SECRET，真实值仅写入本地配置
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <label className="mb-1 block font-semibold">变量名</label>
+                <input
+                  type="text"
+                  value={envModal.keyName}
+                  onChange={(e) =>
+                    setEnvModal({ ...envModal, keyName: e.target.value })
+                  }
+                  className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
+                    isDark
+                      ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                      : "border-zinc-200 bg-zinc-50 text-zinc-900"
+                  }`}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold">变量值</label>
+                <input
+                  type="password"
+                  value={envModal.valueText}
+                  onChange={(e) =>
+                    setEnvModal({ ...envModal, valueText: e.target.value })
+                  }
+                  placeholder="输入环境变量值..."
+                  className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
+                    isDark
+                      ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                      : "border-zinc-200 bg-zinc-50 text-zinc-900"
+                  }`}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEnvModal(null)}
+                className={`rounded-lg px-3 py-1.5 font-semibold ${ghostBtnCls}`}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handlePlanPatchEnv}
+                className={`rounded-lg px-3.5 py-1.5 font-semibold ${primaryBtnCls}`}
+              >
+                预览 Diff
+              </button>
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* 统一为共享链接选定基准版本弹窗 */}
+      <AppModal
+        open={Boolean(unifyModal)}
+        onOpenChange={(open) => {
+          if (!open) setUnifyModal(null);
+        }}
+        isDark={isDark}
+        maxWidthClass="max-w-lg"
+      >
+        {unifyModal && (
+          <div className="space-y-4 p-5 text-xs">
+            <div>
+              <h3 className="text-sm font-semibold">
+                统一「{unifyModal.skillName}」为共享链接
+              </h3>
+              <p className={`mt-1 ${textMuted}`}>
+                请选择保留为基准源的版本；其余 Agent 下的旧实体副本将自动备份至快照隔离目录后再建链，支持随时无损回滚
+              </p>
+            </div>
+            <div className="space-y-2">
+              {unifyModal.candidates.map((c, i) => (
+                <label
+                  key={i}
+                  className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-2.5 ${
+                    unifyModal.selectedBaselinePath === c.path
+                      ? isDark
+                        ? "border-zinc-200 bg-[#1A1A1F]"
+                        : "border-zinc-900 bg-zinc-50"
+                      : isDark
+                        ? "border-white/[0.07]"
+                        : "border-zinc-200/70"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <input
+                      type="radio"
+                      name="baseline"
+                      checked={unifyModal.selectedBaselinePath === c.path}
+                      onChange={() =>
+                        setUnifyModal({
+                          ...unifyModal,
+                          selectedBaselinePath: c.path,
+                        })
+                      }
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold">{c.agent_name}</div>
+                      <div className={`truncate font-mono text-[11px] ${textMuted}`}>
+                        {maskPath(c.path, privacyMask)}
+                      </div>
+                    </div>
+                  </div>
+                  {c.content_sha256 && (
+                    <span className={`font-mono text-[11px] ${textMuted}`}>
+                      #{c.content_sha256.slice(0, 8)}
+                    </span>
+                  )}
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setUnifyModal(null)}
+                className={`rounded-lg px-3 py-1.5 font-semibold ${ghostBtnCls}`}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handlePlanUnify}
+                className={`rounded-lg px-3.5 py-1.5 font-semibold ${primaryBtnCls}`}
+              >
+                预览备份与建链清单
+              </button>
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Diff 预览确认框 */}
+      {pendingAction && (
+        <DiffPreviewModal
+          plan={pendingAction.plan}
+          applying={applying}
+          verifyResult={verifyResult}
+          applyError={modalErr}
+          privacyMask={privacyMask}
+          onApply={handleApplyPending}
+          onClose={() => {
+            if (applying) return;
+            setPendingAction(null);
+            setModalErr(null);
+            setVerifyResult(null);
+          }}
+          isDark={isDark}
+          subtleCls={subtleCls}
+          ghostBtnCls={ghostBtnCls}
+          primaryBtnCls={primaryBtnCls}
+          textSecondary={textSecondary}
+          textMuted={textMuted}
+        />
+      )}
+    </div>
+  );
+}

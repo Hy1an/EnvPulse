@@ -1,0 +1,96 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/cli",
+    "apps/desktop/src-tauri",
+]
+default-members = [
+    "crates/core",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["EnvPulse Contributors"]
+rust-version = "1.80"
+repository = "https://github.com/Hy1an/EnvPulse"
+
+[workspace.lints.rust]
+# 根级默认 deny（编译报错）；仅允许 crates/core/src/platform/windows.rs 局部最小 #[allow(unsafe_code)] + // SAFETY:
+# crates/cli 与 apps/desktop/src-tauri 各自保持 #![forbid(unsafe_code)]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[workspace.dependencies]
+# 内部 crate
+envpulse-core = { path = "crates/core" }
+
+# 异步与网络（强制 rustls，避免 OpenSSL）
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks", "stream"] }
+hickory-resolver = { version = "0.25", default-features = false, features = ["tokio", "system-config"] }
+
+# 序列化、Diff 与无损配置
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yml = "0.0.12"
+toml = "0.8"
+toml_edit = "0.22"
+jsonc-parser = { version = "0.26", features = ["serde", "cst"] }
+yaml-edit = "0.3"
+similar = "2"
+
+# 系统、文件与安全
+jwalk = "0.8"
+rayon = "1"
+which = "8"
+sysinfo = "0.33"
+sysproxy = "0.3"
+sha2 = "0.10"
+trash = "5"
+keyring = { version = "3", features = ["windows-native", "linux-native"] }
+dirs = "6"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Windows 专属依赖（仅在 target_os = "windows" 下引入）
+winreg = "0.55"
+junction = "1"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# 错误、日志与 CLI
+anyhow = "1"
+thiserror = "2"
+tracing = { version = "0.1", features = ["log"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+
+# 测试
+tempfile = "3"
+assert_fs = "1"
+
+[profile.dev]
+# 关闭全量 PDB/DWARF 调试符号与增量碎片缓存，将 debug 目录体积从 ~10GB 压降至 ~1GB
+debug = 0
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

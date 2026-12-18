@@ -1,0 +1,628 @@
+import React from "react";
+import * as Collapsible from "@radix-ui/react-collapsible";
+import * as Dialog from "@radix-ui/react-dialog";
+import * as Switch from "@radix-ui/react-switch";
+import * as Tooltip from "@radix-ui/react-tooltip";
+import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
+
+export type BadgeTone = "ok" | "warn" | "danger" | "info" | "violet" | "neutral";
+
+export function badgeToneCls(tone: BadgeTone, isDark: boolean): string {
+  switch (tone) {
+    case "ok":
+      return isDark
+        ? "bg-emerald-400/15 text-emerald-300"
+        : "bg-emerald-100 text-emerald-800";
+    case "warn":
+      return isDark
+        ? "bg-amber-400/15 text-amber-300"
+        : "bg-amber-100 text-amber-800";
+    case "danger":
+      return isDark
+        ? "bg-red-400/15 text-red-300"
+        : "bg-red-100 text-red-800";
+    case "info":
+      return isDark
+        ? "bg-sky-400/15 text-sky-300"
+        : "bg-sky-100 text-sky-800";
+    case "violet":
+      return isDark
+        ? "bg-violet-400/15 text-violet-300"
+        : "bg-violet-100 text-violet-800";
+    case "neutral":
+      return isDark
+        ? "bg-white/[0.08] text-zinc-200"
+        : "bg-zinc-200/80 text-zinc-800";
+  }
+}
+
+export function filterTabCls(active: boolean, isDark: boolean): string {
+  if (active) {
+    return isDark
+      ? "border-white/[0.16] bg-[#1A1A1F] text-zinc-100"
+      : "border-zinc-900/[0.18] bg-white text-zinc-950 shadow-2xs";
+  }
+  return isDark
+    ? "border-white/[0.07] bg-transparent text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+    : "border-zinc-200/80 bg-transparent text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900";
+}
+
+export function iconBoxCls(isDark: boolean): string {
+  return isDark
+    ? "border border-white/[0.08] bg-[#1A1A1F]"
+    : "border border-zinc-200/80 bg-zinc-50";
+}
+
+export function NoticeBanner({
+  tone,
+  isDark,
+  onClose,
+  children,
+}: {
+  tone: "ok" | "warn" | "danger" | "neutral";
+  isDark: boolean;
+  onClose?: () => void;
+  children: React.ReactNode;
+}) {
+  const toneCls =
+    tone === "ok"
+      ? isDark
+        ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-300"
+        : "border-emerald-500/30 bg-emerald-50 text-emerald-800"
+      : tone === "warn"
+        ? isDark
+          ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
+          : "border-amber-500/30 bg-amber-50 text-amber-800"
+        : tone === "danger"
+          ? isDark
+            ? "border-red-400/25 bg-red-400/10 text-red-300"
+            : "border-red-500/30 bg-red-50 text-red-800"
+          : isDark
+            ? "border-white/[0.1] bg-[#131316] text-zinc-200"
+            : "border-zinc-200 bg-white text-zinc-800";
+
+  const Icon =
+    tone === "ok"
+      ? CheckCircle2
+      : tone === "warn" || tone === "danger"
+        ? AlertTriangle
+        : Info;
+
+  return (
+    <div
+      className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${toneCls}`}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="min-w-0 flex-1 break-all leading-relaxed">
+          {children}
+        </div>
+      </div>
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          title="关闭提示"
+          className="shrink-0 rounded p-0.5 opacity-75 transition hover:bg-black/10 hover:opacity-100"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function StatusRing({
+  scanning,
+  blockers,
+  warnings,
+  isDark,
+}: {
+  scanning: boolean;
+  blockers: number;
+  warnings: number;
+  isDark: boolean;
+}) {
+  const size = 44;
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const trackStroke = isDark ? "rgba(255,255,255,0.08)" : "rgba(9,9,11,0.08)";
+
+  if (scanning) {
+    const activeStroke = isDark ? "#FAFAFA" : "#18181B";
+    return (
+      <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
+        <svg className="h-11 w-11 animate-spin" viewBox={`0 0 ${size} ${size}`}>
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke={trackStroke}
+            strokeWidth={3}
+          />
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke={activeStroke}
+            strokeWidth={3}
+            strokeLinecap="round"
+            strokeDasharray={`${c * 0.35} ${c}`}
+          />
+        </svg>
+      </div>
+    );
+  }
+
+  const ratio = blockers > 0 ? 0.55 : warnings > 0 ? 0.8 : 1.0;
+  const strokeColor =
+    blockers > 0 ? "#F87171" : warnings > 0 ? "#FBBF24" : "#34D399";
+
+  return (
+    <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
+      <svg className="h-11 w-11 -rotate-90" viewBox={`0 0 ${size} ${size}`}>
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={trackStroke}
+          strokeWidth={3}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth={3}
+          strokeLinecap="round"
+          strokeDasharray={`${c * ratio} ${c}`}
+        />
+      </svg>
+      <div className="absolute inset-0 flex items-center justify-center">
+        {blockers > 0 || warnings > 0 ? (
+          <AlertTriangle className="h-4 w-4" style={{ color: strokeColor }} />
+        ) : (
+          <CheckCircle2 className="h-4 w-4" style={{ color: strokeColor }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export interface TopologyNodeData {
+  title: string;
+  subtitle: string;
+  tone: "ok" | "warn" | "danger" | "muted";
+  monoSubtitle?: boolean;
+}
+
+export function TopologyDiagram({
+  nodes,
+  links,
+  isDark,
+}: {
+  nodes: TopologyNodeData[];
+  links: Array<{ solid: boolean; tone: "ok" | "warn" | "danger" | "muted" }>;
+  isDark: boolean;
+}) {
+  const toneColor = (t: "ok" | "warn" | "danger" | "muted") => {
+    switch (t) {
+      case "ok":
+        return isDark ? "#34D399" : "#059669";
+      case "warn":
+        return isDark ? "#FBBF24" : "#D97706";
+      case "danger":
+        return isDark ? "#F87171" : "#DC2626";
+      case "muted":
+        return isDark ? "#71717A" : "#A1A1AA";
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {nodes.map((node, idx) => (
+        <React.Fragment key={node.title + idx}>
+          <div
+            className={`min-w-0 flex-1 rounded-lg px-3 py-2.5 ${
+              isDark ? "bg-[#1A1A1F]" : "bg-zinc-100"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: toneColor(node.tone) }}
+              />
+              <span className="truncate text-[13.5px] font-semibold">
+                {node.title}
+              </span>
+            </div>
+            <div
+              className={`mt-1 truncate text-xs tabular-nums ${
+                node.monoSubtitle ? "font-mono" : ""
+              } ${isDark ? "text-zinc-300" : "text-zinc-600"}`}
+              title={node.subtitle}
+            >
+              {node.subtitle}
+            </div>
+          </div>
+
+          {idx < links.length && (
+            <svg className="h-5 w-8 shrink-0" viewBox="0 0 32 20" fill="none">
+              <line
+                x1="2"
+                y1="10"
+                x2="26"
+                y2="10"
+                stroke={toneColor(links[idx].tone)}
+                strokeWidth="1.75"
+                strokeDasharray={links[idx].solid ? undefined : "3 3"}
+              />
+              <path
+                d="M22 6L27 10L22 14"
+                stroke={toneColor(links[idx].tone)}
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+export function SegmentedBar({
+  segments,
+  isDark,
+  heightClass = "h-2.5",
+  hoveredKey,
+}: {
+  segments: Array<{
+    key?: string;
+    value: number;
+    color: string;
+    label?: string;
+  }>;
+  isDark: boolean;
+  heightClass?: string;
+  hoveredKey?: string | null;
+}) {
+  const total = segments.reduce((acc, s) => acc + Math.max(0, s.value), 0);
+  const nonZero = segments.filter((s) => s.value > 0);
+
+  return (
+    <div
+      className={`flex w-full overflow-hidden rounded-full ${heightClass} ${
+        isDark ? "bg-[#1A1A1F]" : "bg-zinc-200/70"
+      }`}
+    >
+      {total > 0 &&
+        nonZero.map((seg, i) => {
+          const dimmed = hoveredKey && seg.key && hoveredKey !== seg.key;
+          return (
+            <div
+              key={seg.key ?? i}
+              title={seg.label}
+              style={{
+                flexGrow: seg.value,
+                flexBasis: 0,
+                minWidth: "4px",
+                backgroundColor: seg.color,
+                opacity: dimmed ? 0.3 : 1,
+              }}
+              className={`transition-opacity ${
+                i > 0
+                  ? isDark
+                    ? "border-l border-white/10"
+                    : "border-l border-black/10"
+                  : ""
+              }`}
+            />
+          );
+        })}
+    </div>
+  );
+}
+
+export function DonutStorageChart({
+  segments,
+  centerValue,
+  centerLabel,
+  isDark,
+}: {
+  segments: Array<{ value: number; color: string }>;
+  centerValue: string;
+  centerLabel: string;
+  isDark: boolean;
+}) {
+  const size = 128;
+  const strokeWidth = 14;
+  const r = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * r;
+  const total = Math.max(
+    1,
+    segments.reduce((acc, s) => acc + Math.max(0, s.value), 0),
+  );
+  const trackStroke = isDark ? "rgba(255,255,255,0.06)" : "rgba(9,9,11,0.07)";
+
+  let offset = 0;
+
+  return (
+    <div className="relative flex h-32 w-32 shrink-0 items-center justify-center">
+      <svg className="h-32 w-32 -rotate-90" viewBox={`0 0 ${size} ${size}`}>
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={trackStroke}
+          strokeWidth={strokeWidth}
+        />
+        {(() => {
+          const activeSegments = segments.filter((s) => s.value > 0);
+          return activeSegments.map((seg, i) => {
+            const len = (seg.value / total) * circumference;
+            const curOffset = offset;
+            offset += len;
+            const dashLen =
+              activeSegments.length === 1 ? len : Math.max(2, len - 2);
+            return (
+              <circle
+                key={i}
+                cx={size / 2}
+                cy={size / 2}
+                r={r}
+                fill="none"
+                stroke={seg.color}
+                strokeWidth={strokeWidth}
+                strokeDasharray={`${dashLen} ${circumference}`}
+                strokeDashoffset={-curOffset}
+              />
+            );
+          });
+        })()}
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+        <div className="text-[15px] font-semibold tabular-nums">
+          {centerValue}
+        </div>
+        <div
+          className={`text-[10px] ${
+            isDark ? "text-zinc-400" : "text-zinc-500"
+          }`}
+        >
+          {centerLabel}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ToggleSwitch({
+  checked,
+  onChange,
+  isDark,
+}: {
+  checked: boolean;
+  onChange: () => void;
+  isDark: boolean;
+}) {
+  return (
+    <Switch.Root
+      checked={checked}
+      onCheckedChange={() => onChange()}
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+        checked
+          ? isDark
+            ? "bg-zinc-100"
+            : "bg-zinc-900"
+          : isDark
+            ? "bg-white/[0.12]"
+            : "bg-zinc-300"
+      }`}
+    >
+      <Switch.Thumb
+        className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+          checked ? "translate-x-4.5" : "translate-x-0.5"
+        } ${
+          checked
+            ? isDark
+              ? "bg-zinc-950"
+              : "bg-white"
+            : isDark
+              ? "bg-zinc-300"
+              : "bg-white"
+        }`}
+      />
+    </Switch.Root>
+  );
+}
+
+export function AppModal({
+  open,
+  onOpenChange,
+  isDark,
+  maxWidthClass = "max-w-md",
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  isDark: boolean;
+  maxWidthClass?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[1px]" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className={`fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border shadow-2xl outline-none ${maxWidthClass} ${
+            isDark
+              ? "border-white/[0.14] bg-[#131316] text-zinc-100"
+              : "border-zinc-300 bg-white text-zinc-950"
+          }`}
+        >
+          <Dialog.Title className="sr-only">EnvPulse 对话框</Dialog.Title>
+          {children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+export function AppTooltip({
+  content,
+  isDark,
+  delayDuration,
+  children,
+}: {
+  content: React.ReactNode;
+  isDark: boolean;
+  delayDuration?: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip.Root delayDuration={delayDuration}>
+      <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content
+          sideOffset={6}
+          className={`z-50 max-w-sm rounded-lg border px-3 py-2 text-xs leading-relaxed shadow-lg whitespace-pre-line ${
+            isDark
+              ? "border-white/[0.12] bg-[#1A1A1F] text-zinc-100"
+              : "border-zinc-200 bg-white text-zinc-800"
+          }`}
+        >
+          {content}
+          <Tooltip.Arrow
+            className={isDark ? "fill-[#1A1A1F]" : "fill-white"}
+            width={10}
+            height={5}
+          />
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
+
+export const GLOSSARY_DICT: Record<string, string> = {
+  "Fake-IP":
+    "代理客户端分配的虚拟内网段（如 198.18.0.x），由代理本地接管 DNS 解析，从根源避免域名解析泄露。",
+  "WebRTC / UDP":
+    "浏览器与桌面端实时音视频/点对点协议；若代理未接管 UDP，可能穿透暴露真实公网 IP。",
+  "IPv6 泄露":
+    "当代理仅转发 IPv4 时，系统 IPv6 请求会直接出网，导致远端服务识别出真实所在地区。",
+  "TUN 接管":
+    "虚拟网卡级全局接管；开启后可捕获终端命令行等不读取系统代理的流量。",
+  Junction:
+    "Windows 免管理员权限的目录联接，让多个 Agent 共用同一份 Skill 源文件，改一处全端同步。",
+  版本漂移:
+    "同一 Skill 在多个工具目录中出现内容差异，容易导致不同工具表现不一致。",
+  "HKCU / HKLM":
+    "分别指 Windows 当前用户（安全可写）与系统全局（需管理员）注册表区域；EnvPulse 仅修改 HKCU。",
+  REG_EXPAND_SZ:
+    "支持自动展开 %USERPROFILE% 等变量引用；若被误改写为普通文本 REG_SZ，相关路径将失效。",
+  "cordis.patch.yml":
+    "DeepSeek Harness (DSH) Profile 的插件清单配置文件，用于控制插件启停与路径覆写。",
+  TOCTOU:
+    "写前防并发篡改校验：确保从你点击「预览」到真正写入磁盘之间，目标文件未被外部程序改动。",
+  ExecutionPolicy:
+    "Windows PowerShell 的脚本执行权限策略；默认 Restricted 会阻止运行 npm/pnpm 安装的 .ps1 命令脚本。",
+  LongPaths:
+    "Windows 系统长路径支持（LongPathsEnabled）；开启后可解除单路径 260 字符限制，避免深层依赖报错。",
+  "Git Bash":
+    "随 Git 一同安装的 bash.exe 终端环境，Windows 版 Claude Code 依赖它执行本地 Shell 命令。",
+};
+
+export function GlossaryTerm({
+  term,
+  display,
+  isDark,
+}: {
+  term: keyof typeof GLOSSARY_DICT | string;
+  display?: React.ReactNode;
+  isDark: boolean;
+}) {
+  const tip = GLOSSARY_DICT[term];
+  if (!tip) return <>{display ?? term}</>;
+  return (
+    <AppTooltip isDark={isDark} delayDuration={250} content={tip}>
+      <span
+        tabIndex={0}
+        className={`cursor-help border-b border-dotted ${
+          isDark
+            ? "border-zinc-500/80 hover:border-zinc-300"
+            : "border-zinc-400 hover:border-zinc-700"
+        }`}
+      >
+        {display ?? term}
+      </span>
+    </AppTooltip>
+  );
+}
+
+export function AppCollapsible({
+  open,
+  onOpenChange,
+  trigger,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Collapsible.Root open={open} onOpenChange={onOpenChange}>
+      <Collapsible.Trigger asChild>{trigger}</Collapsible.Trigger>
+      <Collapsible.Content>{children}</Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
+export function EmptySkillsIllustration({ isDark }: { isDark: boolean }) {
+  const stroke = isDark ? "#52525B" : "#A1A1AA";
+  const accent = isDark ? "#34D399" : "#059669";
+  return (
+    <svg width="88" height="64" viewBox="0 0 88 64" fill="none">
+      <rect
+        x="10"
+        y="12"
+        width="68"
+        height="42"
+        rx="8"
+        stroke={stroke}
+        strokeWidth="1.5"
+        strokeDasharray="4 3"
+      />
+      <rect
+        x="22"
+        y="22"
+        width="20"
+        height="22"
+        rx="4"
+        stroke={stroke}
+        strokeWidth="1.5"
+      />
+      <path
+        d="M27 29h10M27 34h6"
+        stroke={stroke}
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <circle cx="58" cy="33" r="9" stroke={accent} strokeWidth="1.5" />
+      <path
+        d="M58 29v8M54 33h8"
+        stroke={accent}
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

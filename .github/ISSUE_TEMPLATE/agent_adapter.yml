@@ -1,0 +1,79 @@
+name: Agent / Plugin Adapter Request
+description: Request declarative rule support for a new AI Agent, MCP host, or plugin ecosystem
+title: "[Adapter]: "
+labels: ["enhancement", "adapter"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        EnvPulse discovers tools via declarative TOML rules (`rules/*.toml`). Share the details below to request support for a new AI coding tool, Agent CLI, or plugin host.
+
+  - type: input
+    id: agent_name
+    attributes:
+      label: Tool / Agent Name & URL
+      description: Official name and repository or homepage link
+      placeholder: "e.g., MyAgent (https://github.com/org/myagent)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - ai_coding (AI Coding IDE / CLI)
+        - ai_agent (Autonomous Agent)
+        - local_model (Local Model Runtime)
+        - plugin_host (Independent Plugin Host)
+        - runtime (Toolchain / Package Manager)
+    validations:
+      required: true
+
+  - type: textarea
+    id: paths
+    attributes:
+      label: Default Config & Data Paths (Windows / Linux)
+      description: Typical paths for configs, MCP manifests, Skills directories, or plugins
+      placeholder: |
+        Windows:
+        - Config dir: %USERPROFILE%\.myagent
+        - MCP config: %USERPROFILE%\.myagent\mcp.json
+        - Skills dir: %USERPROFILE%\.myagent\skills
+
+        Linux:
+        - Config dir: ~/.config/myagent
+    validations:
+      required: true
+
+  - type: dropdown
+    id: format
+    attributes:
+      label: Config File Format
+      options:
+        - JSON
+        - JSONC
+        - TOML
+        - YAML
+        - Other / Mixed
+    validations:
+      required: true
+
+  - type: textarea
+    id: cli_and_process
+    attributes:
+      label: Executable, Version Flag & Process Names
+      description: Used for version discovery and active process tree matching
+      placeholder: |
+        - Binary: myagent
+        - Version arg: --version
+        - Process keywords: myagent, myagent-daemon
+    validations:
+      required: true
+
+  - type: textarea
+    id: sample_config
+    attributes:
+      label: Redacted Config Example (Optional)
+      description: Minimal redacted snippet showing MCP schema or plugin toggle keys
+      render: json

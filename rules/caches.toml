@@ -1,0 +1,390 @@
+schema_version = "0.1"
+
+# risk_level 定义：
+# safe_cache      (绿) = 确定可再生缓存，允许勾选移入回收站/隔离区
+# orphan_residue  (黄) = 主程序已卸载后的残留目录，默认不勾选，需用户确认
+# protected_asset (灰) = 模型权重/对话/记忆/Skills，界面强制锁定禁止勾选
+# restricted      (红) = 运行时动态判定（被进程占用/无权限/无法归属），禁止自动处理
+#
+# hardlink_heavy 说明：
+# true  = 扫盘时强制基于 FileIndex (Windows) / (dev, ino) (Linux) 去重
+# false = 直接读取元数据长度，跳过打开文件句柄以提速
+# 所有扫描均强制跳过符号链接、Junction 与云盘占位文件（FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS）
+
+[[cache_target]]
+id = "uv_cache"
+display_name = "uv 包管理器缓存"
+owner_tool = "uv"
+risk_level = "safe_cache"
+hardlink_heavy = true
+description = "uv 下载与解压的 Python 包缓存，清理后按需重新拉取。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\uv\cache']
+
+[cache_target.paths.linux]
+dirs = ["~/.cache/uv"]
+
+[[cache_target]]
+id = "pip_cache"
+display_name = "pip 下载缓存"
+owner_tool = "pip"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "pip 本地 wheel 与 HTTP 缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\pip\cache']
+
+[cache_target.paths.linux]
+dirs = ["~/.cache/pip"]
+
+[[cache_target]]
+id = "pnpm_store"
+display_name = "pnpm 内容寻址存储"
+owner_tool = "pnpm"
+risk_level = "safe_cache"
+hardlink_heavy = true
+description = "pnpm 全局硬链接仓库，统计时强制去重，清理后需重新 install。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\pnpm\store']
+
+[cache_target.paths.linux]
+dirs = ["~/.local/share/pnpm/store"]
+
+[[cache_target]]
+id = "npm_cache"
+display_name = "npm 缓存"
+owner_tool = "npm"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "npm 全局下载缓存目录，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\npm-cache', '%APPDATA%\npm-cache']
+
+[cache_target.paths.linux]
+dirs = ["~/.npm/_cacache"]
+
+[[cache_target]]
+id = "bun_cache"
+display_name = "Bun 安装缓存"
+owner_tool = "bun"
+risk_level = "safe_cache"
+hardlink_heavy = true
+description = "Bun 全局依赖安装缓存，清理后按需重新下载。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.bun\install\cache']
+
+[cache_target.paths.linux]
+dirs = ["~/.bun/install/cache"]
+
+[[cache_target]]
+id = "claude_debug_logs"
+display_name = "Claude Code 调试日志与临时文件"
+owner_tool = "claude_code"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Claude Code 运行产生的本地日志，不影响对话与配置。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.claude\debug', '%USERPROFILE%\.claude\todos']
+
+[cache_target.paths.linux]
+dirs = ["~/.claude/debug", "~/.claude/todos"]
+
+[[cache_target]]
+id = "dsh_cache"
+display_name = "DeepSeek Harness 缓存与日志"
+owner_tool = "deepseek_harness"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "DeepSeek Harness 本地运行缓存与日志，清理不影响配置与历史会话。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.dsh\cache', '%USERPROFILE%\.dsh\logs']
+
+[cache_target.paths.linux]
+dirs = ["~/.dsh/cache", "~/.dsh/logs"]
+
+[[cache_target]]
+id = "dsh_sessions"
+display_name = "DeepSeek Harness 会话与快照"
+owner_tool = "deepseek_harness"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "包含 dsh 的会话记忆、回退快照与 Profile 插件数据，默认锁定保护。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.dsh\sessions', '%USERPROFILE%\.dsh\rewind-snapshots', '%USERPROFILE%\.dsh\storages', '%USERPROFILE%\.dsh\profiles']
+
+[cache_target.paths.linux]
+dirs = ["~/.dsh/sessions", "~/.dsh/rewind-snapshots", "~/.dsh/storages", "~/.dsh/profiles"]
+
+[[cache_target]]
+id = "codex_logs"
+display_name = "Codex CLI 运行日志与缓存"
+owner_tool = "codex"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Codex CLI 本地运行日志与临时缓存，清理不影响会话记录与配置。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.codex\log', '%USERPROFILE%\.codex\cache', '%USERPROFILE%\.codex\tmp']
+
+[cache_target.paths.linux]
+dirs = ["~/.codex/log", "~/.codex/cache", "~/.codex/tmp"]
+
+[[cache_target]]
+id = "cursor_cache"
+display_name = "Cursor 缓存目录"
+owner_tool = "cursor"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Cursor 编辑器网页渲染与编译缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\Cursor\Cache', '%APPDATA%\Cursor\CachedData']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/Cursor/Cache", "~/.config/Cursor/CachedData"]
+
+[[cache_target]]
+id = "codex_sessions"
+display_name = "Codex CLI 对话历史与工作区数据"
+owner_tool = "codex"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "包含 Codex 历史会话与归档会话数据，默认锁定保护。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.codex\sessions', '%USERPROFILE%\.codex\archived_sessions']
+
+[cache_target.paths.linux]
+dirs = ["~/.codex/sessions", "~/.codex/archived_sessions"]
+
+[[cache_target]]
+id = "claude_projects"
+display_name = "Claude Code 项目对话记录"
+owner_tool = "claude_code"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "包含 Claude Code 本地历史对话记录，默认锁定保护。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.claude\projects']
+
+[cache_target.paths.linux]
+dirs = ["~/.claude/projects"]
+
+[[cache_target]]
+id = "opencode_data"
+display_name = "OpenCode 本地数据与会话"
+owner_tool = "opencode"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "包含 OpenCode 本地存储与配置数据，默认锁定保护。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\opencode']
+
+[cache_target.paths.linux]
+dirs = ["~/.local/share/opencode"]
+
+[[cache_target]]
+id = "huggingface_hub_cache"
+display_name = "Hugging Face 模型与 Hub 缓存"
+owner_tool = "huggingface"
+risk_level = "protected_asset"
+hardlink_heavy = true
+description = "包含已下载的本地大模型权重与快照，默认锁定以防误删。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.cache\huggingface\hub']
+
+[cache_target.paths.linux]
+dirs = ["~/.cache/huggingface/hub"]
+
+[[cache_target]]
+id = "ollama_models"
+display_name = "Ollama 本地模型权重"
+owner_tool = "ollama"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "Ollama 本地存储的 GGUF 模型本体，默认锁定不可清理。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.ollama\models']
+
+[cache_target.paths.linux]
+dirs = ["~/.ollama/models", "/usr/share/ollama/.ollama/models"]
+
+[[cache_target]]
+id = "lm_studio_models"
+display_name = "LM Studio 本地模型权重"
+owner_tool = "lm_studio"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "LM Studio 本地下载的大模型权重目录，默认锁定不可清理。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.lmstudio\models', '%USERPROFILE%\.cache\lm-studio\models']
+
+[cache_target.paths.linux]
+dirs = ["~/.lmstudio/models", "~/.cache/lm-studio/models"]
+
+[[cache_target]]
+id = "antigravity_cache"
+display_name = "Antigravity 运行缓存"
+owner_tool = "antigravity"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Antigravity IDE 与命令行缓存目录，清理不影响配置、记忆与技能。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.gemini\antigravity\cache', '%USERPROFILE%\.gemini\antigravity-cli\log', '%USERPROFILE%\.gemini\antigravity\crashes', '%APPDATA%\Antigravity\Cache', '%APPDATA%\Antigravity\CachedData', '%APPDATA%\Antigravity\Code Cache', '%APPDATA%\Antigravity\GPUCache']
+
+[cache_target.paths.linux]
+dirs = ["~/.gemini/antigravity/cache", "~/.gemini/antigravity-cli/log", "~/.gemini/antigravity/crashes", "~/.config/Antigravity/Cache", "~/.config/Antigravity/CachedData", "~/.config/Antigravity/Code Cache", "~/.config/Antigravity/GPUCache"]
+
+[[cache_target]]
+id = "antigravity_brain"
+display_name = "Antigravity 记忆、配置与对话资产"
+owner_tool = "antigravity"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "包含 Antigravity 的 brain 记忆、历史会话、全局配置与用户数据，默认锁定保护。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.gemini\antigravity\brain', '%USERPROFILE%\.gemini\antigravity\conversations', '%USERPROFILE%\.gemini\antigravity\annotations', '%USERPROFILE%\.gemini\antigravity\global_workflows', '%USERPROFILE%\.gemini\config', '%APPDATA%\Antigravity\User']
+
+[cache_target.paths.linux]
+dirs = ["~/.gemini/antigravity/brain", "~/.gemini/antigravity/conversations", "~/.gemini/antigravity/annotations", "~/.gemini/antigravity/global_workflows", "~/.gemini/config", "~/.config/Antigravity/User"]
+
+[[cache_target]]
+id = "gemini_cli_tmp"
+display_name = "Gemini CLI 临时缓存"
+owner_tool = "gemini_cli"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Gemini CLI 运行产生的临时缓存目录（仅限 .gemini/tmp），绝不触碰 Antigravity 数据。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.gemini\tmp']
+
+[cache_target.paths.linux]
+dirs = ["~/.gemini/tmp"]
+
+[[cache_target]]
+id = "cc_switch_logs"
+display_name = "CC Switch 运行日志"
+owner_tool = "cc_switch"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "CC Switch 本地运行日志与崩溃日志，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.cc-switch\logs']
+
+[cache_target.paths.linux]
+dirs = ["~/.cc-switch/logs"]
+
+[[cache_target]]
+id = "cc_switch_backups"
+display_name = "CC Switch 配置备份与数据库"
+owner_tool = "cc_switch"
+risk_level = "protected_asset"
+hardlink_heavy = false
+description = "包含 CC Switch 历史备份档案，默认锁定保护。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.cc-switch\backups']
+
+[cache_target.paths.linux]
+dirs = ["~/.cc-switch/backups"]
+
+[[cache_target]]
+id = "playwright_browsers"
+display_name = "Playwright 浏览器内核缓存"
+owner_tool = "playwright"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "MCP Server 或自动化 Agent 下载的 Chromium/Firefox 浏览器缓存，可安全清理（需要时自动重下）。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\ms-playwright']
+
+[cache_target.paths.linux]
+dirs = ["~/.cache/ms-playwright"]
+
+[[cache_target]]
+id = "t3_code_cache"
+display_name = "T3 Code 桌面端渲染缓存"
+owner_tool = "t3_code"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "T3 Code 桌面端网页渲染与 GPU 缓存，可安全清理，不影响工作区与会话。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\t3code-v2\Cache', '%APPDATA%\t3code-v2\Code Cache', '%APPDATA%\t3code-v2\GPUCache']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/t3code-v2/Cache", "~/.config/t3code-v2/Code Cache"]
+
+[[cache_target]]
+id = "opencode_desktop_cache"
+display_name = "OpenCode 桌面端渲染缓存"
+owner_tool = "opencode"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "OpenCode 桌面端浏览器内核渲染缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\ai.opencode.desktop\Cache', '%APPDATA%\ai.opencode.desktop\Code Cache', '%APPDATA%\ai.opencode.desktop\GPUCache']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/ai.opencode.desktop/Cache"]
+
+[[cache_target]]
+id = "cherry_studio_cache"
+display_name = "Cherry Studio 渲染与日志缓存"
+owner_tool = "cherry_studio"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Cherry Studio 浏览器缓存与运行日志，清理不影响对话与知识库。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\CherryStudio\Cache', '%APPDATA%\CherryStudio\Code Cache', '%APPDATA%\CherryStudio\GPUCache', '%APPDATA%\CherryStudio\logs']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/CherryStudio/Cache", "~/.config/CherryStudio/logs"]
+
+[[cache_target]]
+id = "cargo_registry_cache"
+display_name = "Cargo Crate 下载压缩包缓存"
+owner_tool = "rust"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Rust Cargo 已下载的 .crate 源码归档缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%CARGO_HOME%\registry\cache', '%USERPROFILE%\.cargo\registry\cache']
+
+[cache_target.paths.linux]
+dirs = ["~/.cargo/registry/cache"]
+
+[[cache_target]]
+id = "go_mod_cache"
+display_name = "Go Module 下载缓存"
+owner_tool = "go"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Go 模块下载归档与构建缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%GOPATH%\pkg\mod\cache', '%USERPROFILE%\go\pkg\mod\cache']
+
+[cache_target.paths.linux]
+dirs = ["~/go/pkg/mod/cache"]

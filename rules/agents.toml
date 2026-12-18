@@ -1,0 +1,1597 @@
+schema_version = "0.1"
+
+# 支持等级说明：
+# full      = 识别 + 配置解析 + 深度体检 + 受控无损写入 + 快照与 Verify
+# basic     = 识别 + 配置只读解析 + MCP/Skill/缓存体检（不开放自动写回）
+# discovery = 仅识别安装位置、版本、进程内存与目录占用
+#
+# mcp_schema 说明：
+# claude_json        = ~/.claude.json（根级 mcpServers + projects.*.mcpServers）
+# codex_toml         = ~/.codex/config.toml（[mcp_servers.<name>]，修改强制走 toml_edit）
+# opencode_jsonc     = ~/.config/opencode/opencode.json（JSONC，mcp.<name> 含 enabled 开关）
+# standard_mcp_json  = 通用 JSON（mcpServers.<name>）
+
+# ==================== Full 完整支持（主流 AI IDE & CLI，全部开放受控读写） ====================
+
+[[agent]]
+id = "claude_code"
+display_name = "Claude Code"
+category = "ai_coding"
+support_level = "full"
+binaries = ["claude"]
+version_args = ["--version"]
+process_keywords = ["claude"]
+mcp_schema = "claude_json"
+config_dir_env_vars = ["CLAUDE_CONFIG_DIR"]
+config_markers = ["settings.json", "settings.local.json", ".credentials.json", "projects", "debug", "todos", "plugins", "commands", "agents", "CLAUDE.md", "history.jsonl"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.claude'
+mcp_config = '%USERPROFILE%\.claude.json'
+skills_dir = '%USERPROFILE%\.claude\skills'
+cache_dirs = ['%USERPROFILE%\.claude\debug', '%USERPROFILE%\.claude\todos']
+data_dirs = ['%USERPROFILE%\.claude\projects']
+
+[agent.paths.linux]
+config_dir = "~/.claude"
+mcp_config = "~/.claude.json"
+skills_dir = "~/.claude/skills"
+cache_dirs = ["~/.claude/debug", "~/.claude/todos"]
+data_dirs = ["~/.claude/projects"]
+
+[[agent]]
+id = "codex"
+display_name = "OpenAI Codex CLI"
+category = "ai_coding"
+support_level = "full"
+binaries = ["codex"]
+gui_executables = ["Codex.exe"]
+version_args = ["--version"]
+process_keywords = ["codex"]
+mcp_schema = "codex_toml"
+config_dir_env_vars = ["CODEX_HOME"]
+config_markers = ["config.toml", "auth.json", "sessions", "archived_sessions", "state_5.sqlite", "history.jsonl", "models_cache.json", ".codex-global-state.json"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.codex'
+mcp_config = '%USERPROFILE%\.codex\config.toml'
+skills_dir = '%USERPROFILE%\.codex\skills'
+cache_dirs = ['%USERPROFILE%\.codex\log', '%USERPROFILE%\.codex\cache', '%USERPROFILE%\.codex\tmp']
+data_dirs = ['%USERPROFILE%\.codex\sessions', '%USERPROFILE%\.codex\archived_sessions']
+
+[agent.paths.linux]
+config_dir = "~/.codex"
+mcp_config = "~/.codex/config.toml"
+skills_dir = "~/.codex/skills"
+cache_dirs = ["~/.codex/log", "~/.codex/cache", "~/.codex/tmp"]
+data_dirs = ["~/.codex/sessions", "~/.codex/archived_sessions"]
+
+[[agent]]
+id = "opencode"
+display_name = "OpenCode"
+category = "ai_coding"
+support_level = "full"
+binaries = ["opencode"]
+gui_executables = ["OpenCode.exe", "opencode-desktop.exe"]
+version_args = ["--version"]
+process_keywords = ["opencode", "ai.opencode.desktop"]
+mcp_schema = "opencode_jsonc"
+config_dir_env_vars = ["OPENCODE_CONFIG_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\opencode'
+extra_config_dirs = ['%APPDATA%\opencode', '%APPDATA%\ai.opencode.desktop']
+mcp_config = '%USERPROFILE%\.config\opencode\opencode.json'
+skills_dir = '%USERPROFILE%\.config\opencode\skills'
+cache_dirs = ['%LOCALAPPDATA%\opencode\log', '%APPDATA%\ai.opencode.desktop\Cache', '%APPDATA%\ai.opencode.desktop\Code Cache', '%APPDATA%\ai.opencode.desktop\GPUCache']
+data_dirs = ['%LOCALAPPDATA%\opencode', '%APPDATA%\ai.opencode.desktop']
+bin_dirs = ['%LOCALAPPDATA%\Programs\ai.opencode.desktop']
+
+[agent.paths.linux]
+config_dir = "~/.config/opencode"
+mcp_config = "~/.config/opencode/opencode.json"
+skills_dir = "~/.config/opencode/skills"
+cache_dirs = ["~/.local/share/opencode/log"]
+data_dirs = ["~/.local/share/opencode"]
+
+[[agent]]
+id = "antigravity"
+display_name = "Antigravity"
+category = "ai_coding"
+support_level = "full"
+binaries = ["agy", "antigravity", "antigravity-cli"]
+gui_executables = ["Antigravity.exe"]
+version_args = ["--version"]
+process_keywords = ["Antigravity.exe", "agy", "antigravity"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.gemini\antigravity'
+extra_config_dirs = ['%USERPROFILE%\.gemini\config', '%USERPROFILE%\.gemini\antigravity-cli', '%USERPROFILE%\.gemini\sandbox', '%USERPROFILE%\.antigravity', '%USERPROFILE%\.antigravity-ide', '%USERPROFILE%\.antigravity-agent', '%APPDATA%\Antigravity']
+mcp_config = '%USERPROFILE%\.gemini\config\mcp_config.json'
+skills_dir = '%USERPROFILE%\.gemini\antigravity\skills'
+cache_dirs = ['%USERPROFILE%\.gemini\antigravity\cache', '%USERPROFILE%\.gemini\antigravity-cli\log', '%USERPROFILE%\.gemini\antigravity\crashes', '%APPDATA%\Antigravity\Cache', '%APPDATA%\Antigravity\CachedData', '%APPDATA%\Antigravity\Code Cache', '%APPDATA%\Antigravity\GPUCache']
+data_dirs = ['%USERPROFILE%\.gemini\antigravity\brain', '%USERPROFILE%\.gemini\antigravity\conversations', '%USERPROFILE%\.gemini\antigravity\annotations', '%USERPROFILE%\.gemini\antigravity\global_workflows', '%USERPROFILE%\.gemini\config', '%APPDATA%\Antigravity\User']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Antigravity', '%LOCALAPPDATA%\Programs\Antigravity\bin', '%LOCALAPPDATA%\Programs\Antigravity\resources\app\bin']
+
+[agent.paths.linux]
+config_dir = "~/.gemini/antigravity"
+extra_config_dirs = ["~/.gemini/config", "~/.gemini/antigravity-cli", "~/.gemini/sandbox", "~/.antigravity", "~/.antigravity-ide", "~/.antigravity-agent", "~/.config/Antigravity"]
+mcp_config = "~/.gemini/config/mcp_config.json"
+skills_dir = "~/.gemini/antigravity/skills"
+cache_dirs = ["~/.gemini/antigravity/cache", "~/.gemini/antigravity-cli/log", "~/.gemini/antigravity/crashes", "~/.config/Antigravity/Cache", "~/.config/Antigravity/CachedData", "~/.config/Antigravity/Code Cache", "~/.config/Antigravity/GPUCache"]
+data_dirs = ["~/.gemini/antigravity/brain", "~/.gemini/antigravity/conversations", "~/.gemini/antigravity/annotations", "~/.gemini/antigravity/global_workflows", "~/.gemini/config", "~/.config/Antigravity/User"]
+
+[[agent]]
+id = "gemini_cli"
+display_name = "Gemini CLI"
+category = "ai_coding"
+support_level = "full"
+binaries = ["gemini"]
+version_args = ["--version"]
+process_keywords = ["gemini"]
+mcp_schema = "standard_mcp_json"
+home_override_env_vars = ["GEMINI_CLI_HOME"]
+config_markers = ["settings.json", "oauth_creds.json", "google_accounts.json", "gemini-credentials.json", ".env", "state.json", "projects.json", "trustedFolders.json", "tmp", "policies", "extensions", "commands", "history"]
+allow_orphan_cleanup = false
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.gemini'
+mcp_config = '%USERPROFILE%\.gemini\settings.json'
+skills_dir = '%USERPROFILE%\.gemini\skills'
+cache_dirs = ['%USERPROFILE%\.gemini\tmp']
+
+[agent.paths.linux]
+config_dir = "~/.gemini"
+mcp_config = "~/.gemini/settings.json"
+skills_dir = "~/.gemini/skills"
+cache_dirs = ["~/.gemini/tmp"]
+
+[[agent]]
+id = "cursor"
+display_name = "Cursor"
+category = "ai_coding"
+support_level = "full"
+binaries = ["cursor"]
+gui_executables = ["Cursor.exe"]
+version_args = ["--version"]
+process_keywords = ["Cursor.exe", "cursor"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.cursor'
+extra_config_dirs = ['%APPDATA%\Cursor']
+mcp_config = '%USERPROFILE%\.cursor\mcp.json'
+skills_dir = '%USERPROFILE%\.cursor\skills'
+cache_dirs = ['%APPDATA%\Cursor\Cache', '%APPDATA%\Cursor\CachedData', '%APPDATA%\Cursor\Code Cache', '%APPDATA%\Cursor\GPUCache']
+data_dirs = ['%APPDATA%\Cursor\User']
+bin_dirs = ['%LOCALAPPDATA%\Programs\cursor\resources\app\bin', '%LOCALAPPDATA%\Programs\cursor']
+
+[agent.paths.linux]
+config_dir = "~/.cursor"
+extra_config_dirs = ["~/.config/Cursor"]
+mcp_config = "~/.cursor/mcp.json"
+skills_dir = "~/.cursor/skills"
+cache_dirs = ["~/.config/Cursor/Cache", "~/.config/Cursor/CachedData", "~/.config/Cursor/Code Cache", "~/.config/Cursor/GPUCache"]
+data_dirs = ["~/.config/Cursor/User"]
+
+[[agent]]
+id = "windsurf"
+display_name = "Windsurf"
+category = "ai_coding"
+support_level = "full"
+binaries = ["windsurf"]
+gui_executables = ["Windsurf.exe"]
+version_args = ["--version"]
+process_keywords = ["Windsurf.exe", "windsurf"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.codeium\windsurf'
+extra_config_dirs = ['%APPDATA%\Windsurf']
+mcp_config = '%USERPROFILE%\.codeium\windsurf\mcp_config.json'
+skills_dir = '%USERPROFILE%\.codeium\windsurf\skills'
+cache_dirs = ['%APPDATA%\Windsurf\Cache', '%APPDATA%\Windsurf\CachedData', '%APPDATA%\Windsurf\Code Cache', '%APPDATA%\Windsurf\GPUCache']
+data_dirs = ['%APPDATA%\Windsurf\User']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Windsurf\bin', '%LOCALAPPDATA%\Programs\Windsurf\resources\app\bin', '%LOCALAPPDATA%\Programs\Windsurf']
+
+[agent.paths.linux]
+config_dir = "~/.codeium/windsurf"
+extra_config_dirs = ["~/.config/Windsurf"]
+mcp_config = "~/.codeium/windsurf/mcp_config.json"
+skills_dir = "~/.codeium/windsurf/skills"
+cache_dirs = ["~/.config/Windsurf/Cache", "~/.config/Windsurf/CachedData"]
+data_dirs = ["~/.config/Windsurf/User"]
+
+[[agent]]
+id = "qwen_code"
+display_name = "Qwen Code"
+category = "ai_coding"
+support_level = "full"
+binaries = ["qwen"]
+version_args = ["--version"]
+process_keywords = ["qwen"]
+mcp_schema = "standard_mcp_json"
+home_override_env_vars = ["QWEN_HOME"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.qwen'
+mcp_config = '%USERPROFILE%\.qwen\settings.json'
+skills_dir = '%USERPROFILE%\.qwen\skills'
+
+[agent.paths.linux]
+config_dir = "~/.qwen"
+mcp_config = "~/.qwen/settings.json"
+skills_dir = "~/.qwen/skills"
+
+[[agent]]
+id = "copilot_cli"
+display_name = "GitHub Copilot CLI"
+category = "ai_coding"
+support_level = "full"
+binaries = ["copilot"]
+version_args = ["--version"]
+process_keywords = ["copilot"]
+mcp_schema = "standard_mcp_json"
+config_dir_env_vars = ["COPILOT_HOME"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.copilot'
+mcp_config = '%USERPROFILE%\.copilot\mcp-config.json'
+skills_dir = '%USERPROFILE%\.copilot\skills'
+
+[agent.paths.linux]
+config_dir = "~/.copilot"
+mcp_config = "~/.copilot/mcp-config.json"
+skills_dir = "~/.copilot/skills"
+
+[[agent]]
+id = "kiro"
+display_name = "Kiro"
+category = "ai_coding"
+support_level = "full"
+binaries = ["kiro", "kiro-cli"]
+gui_executables = ["Kiro.exe"]
+version_args = ["--version"]
+process_keywords = ["Kiro.exe", "kiro"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.kiro'
+extra_config_dirs = ['%APPDATA%\Kiro']
+mcp_config = '%USERPROFILE%\.kiro\settings\mcp.json'
+skills_dir = '%USERPROFILE%\.kiro\skills'
+cache_dirs = ['%APPDATA%\Kiro\Cache', '%APPDATA%\Kiro\CachedData']
+data_dirs = ['%APPDATA%\Kiro\User']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Kiro\bin', '%LOCALAPPDATA%\Programs\Kiro\resources\app\bin', '%LOCALAPPDATA%\Programs\Kiro']
+
+[agent.paths.linux]
+config_dir = "~/.kiro"
+extra_config_dirs = ["~/.config/Kiro"]
+mcp_config = "~/.kiro/settings/mcp.json"
+skills_dir = "~/.kiro/skills"
+
+[[agent]]
+id = "codebuddy"
+display_name = "CodeBuddy"
+category = "ai_coding"
+support_level = "full"
+binaries = ["codebuddy"]
+version_args = ["--version"]
+process_keywords = ["codebuddy"]
+mcp_schema = "standard_mcp_json"
+config_dir_env_vars = ["CODEBUDDY_CONFIG_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.codebuddy'
+mcp_config = '%USERPROFILE%\.codebuddy\mcp.json'
+skills_dir = '%USERPROFILE%\.codebuddy\skills'
+
+[agent.paths.linux]
+config_dir = "~/.codebuddy"
+mcp_config = "~/.codebuddy/mcp.json"
+skills_dir = "~/.codebuddy/skills"
+
+[[agent]]
+id = "workbuddy"
+display_name = "WorkBuddy"
+category = "ai_agent"
+support_level = "full"
+binaries = ["workbuddy"]
+gui_executables = ["WorkBuddy.exe"]
+version_args = ["--version"]
+process_keywords = ["WorkBuddy.exe", "workbuddy"]
+mcp_schema = "standard_mcp_json"
+config_dir_env_vars = ["WORKBUDDY_CONFIG_DIR", "WORKBUDDY_AI_CONFIG_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.workbuddy'
+extra_config_dirs = ['%USERPROFILE%\.workbuddy-ai', '%APPDATA%\WorkBuddy']
+mcp_config = '%USERPROFILE%\.workbuddy\mcp.json'
+data_dirs = ['%APPDATA%\WorkBuddy']
+bin_dirs = ['%LOCALAPPDATA%\Programs\WorkBuddy']
+
+[agent.paths.linux]
+config_dir = "~/.workbuddy"
+extra_config_dirs = ["~/.workbuddy-ai"]
+mcp_config = "~/.workbuddy/mcp.json"
+
+[[agent]]
+id = "iflow"
+display_name = "iFlow CLI"
+category = "ai_agent"
+support_level = "full"
+binaries = ["iflow"]
+version_args = ["--version"]
+process_keywords = ["iflow"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.iflow'
+mcp_config = '%USERPROFILE%\.iflow\mcp\config.json'
+skills_dir = '%USERPROFILE%\.iflow\skills'
+
+[agent.paths.linux]
+config_dir = "~/.iflow"
+mcp_config = "~/.iflow/mcp/config.json"
+skills_dir = "~/.iflow/skills"
+
+[[agent]]
+id = "trae_cn"
+display_name = "Trae CN"
+category = "ai_coding"
+support_level = "full"
+binaries = ["trae-cn"]
+gui_executables = ["Trae CN.exe"]
+version_args = ["--version"]
+process_keywords = ["Trae CN.exe", "TraeCN"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.trae-cn'
+extra_config_dirs = ['%APPDATA%\Trae CN']
+mcp_config = '%USERPROFILE%\.trae-cn\mcp.json'
+skills_dir = '%USERPROFILE%\.trae-cn\skills'
+cache_dirs = ['%APPDATA%\Trae CN\Cache', '%APPDATA%\Trae CN\CachedData']
+data_dirs = ['%APPDATA%\Trae CN']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Trae CN\bin', '%LOCALAPPDATA%\Programs\Trae CN']
+
+[agent.paths.linux]
+config_dir = "~/.trae-cn"
+mcp_config = "~/.trae-cn/mcp.json"
+skills_dir = "~/.trae-cn/skills"
+
+# ==================== Basic 基础支持（CLI Agent / 本地模型 / 通用资产） ====================
+
+[[agent]]
+id = "pi"
+display_name = "Pi"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["pi"]
+version_args = ["--version"]
+process_keywords = ["pi"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.pi'
+skills_dir = '%USERPROFILE%\.pi\skills'
+
+[agent.paths.linux]
+config_dir = "~/.pi"
+skills_dir = "~/.pi/skills"
+
+[[agent]]
+id = "deepseek_harness"
+display_name = "DeepSeek Harness"
+category = "ai_agent"
+support_level = "basic"
+binaries = ["dsh"]
+gui_executables = ["DeepSeek Harness.exe"]
+version_args = ["--version"]
+process_keywords = ["dsh", "deepseek-harness", "DeepSeek Harness"]
+config_dir_env_vars = ["DSH_HOME"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.dsh'
+cache_dirs = ['%USERPROFILE%\.dsh\cache', '%USERPROFILE%\.dsh\logs']
+data_dirs = ['%USERPROFILE%\.dsh\sessions', '%USERPROFILE%\.dsh\storages', '%USERPROFILE%\.dsh\rewind-snapshots', '%USERPROFILE%\.dsh\profiles']
+bin_dirs = ['%LOCALAPPDATA%\Programs\DeepSeek Harness']
+
+[agent.paths.linux]
+config_dir = "~/.dsh"
+cache_dirs = ["~/.dsh/cache", "~/.dsh/logs"]
+data_dirs = ["~/.dsh/sessions", "~/.dsh/storages", "~/.dsh/rewind-snapshots", "~/.dsh/profiles"]
+
+[[agent]]
+id = "goose"
+display_name = "Goose"
+category = "ai_agent"
+support_level = "basic"
+binaries = ["goose"]
+version_args = ["--version"]
+process_keywords = ["goose"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\Block\goose\config'
+
+[agent.paths.linux]
+config_dir = "~/.config/goose"
+
+[[agent]]
+id = "crush"
+display_name = "Crush"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["crush"]
+version_args = ["--version"]
+process_keywords = ["crush"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\crush'
+
+[agent.paths.linux]
+config_dir = "~/.config/crush"
+
+[[agent]]
+id = "droid"
+display_name = "Factory Droid"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["droid"]
+version_args = ["--version"]
+process_keywords = ["droid"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.factory'
+skills_dir = '%USERPROFILE%\.factory\skills'
+
+[agent.paths.linux]
+config_dir = "~/.factory"
+skills_dir = "~/.factory/skills"
+
+[[agent]]
+id = "grok_cli"
+display_name = "Grok CLI"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["grok"]
+version_args = ["--version"]
+process_keywords = ["grok"]
+config_dir_env_vars = ["GROK_HOME"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.grok'
+
+[agent.paths.linux]
+config_dir = "~/.grok"
+
+[[agent]]
+id = "kimi_code"
+display_name = "Kimi Code"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["kimi"]
+version_args = ["--version"]
+process_keywords = ["kimi"]
+config_dir_env_vars = ["KIMI_CODE_HOME"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.kimi'
+extra_config_dirs = ['%USERPROFILE%\.kimi-code']
+skills_dir = '%USERPROFILE%\.kimi\skills'
+
+[agent.paths.linux]
+config_dir = "~/.kimi"
+extra_config_dirs = ["~/.kimi-code"]
+skills_dir = "~/.kimi/skills"
+
+[[agent]]
+id = "amp"
+display_name = "Amp"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["amp"]
+version_args = ["--version"]
+process_keywords = ["amp"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\amp'
+mcp_config = '%USERPROFILE%\.config\amp\settings.json'
+
+[agent.paths.linux]
+config_dir = "~/.config/amp"
+mcp_config = "~/.config/amp/settings.json"
+
+[[agent]]
+id = "omp"
+display_name = "Oh My Pi"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["omp"]
+version_args = ["--version"]
+process_keywords = ["omp"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.omp'
+extra_config_dirs = ['%USERPROFILE%\.omp\agent']
+skills_dir = '%USERPROFILE%\.omp\agent\skills'
+
+[agent.paths.linux]
+config_dir = "~/.omp"
+extra_config_dirs = ["~/.omp/agent"]
+skills_dir = "~/.omp/agent/skills"
+
+[[agent]]
+id = "zed"
+display_name = "Zed"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["zed"]
+gui_executables = ["Zed.exe"]
+version_args = ["--version"]
+process_keywords = ["Zed.exe", "zed"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\Zed'
+extra_config_dirs = ['%LOCALAPPDATA%\Zed']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Zed', '%LOCALAPPDATA%\Programs\Zed\bin']
+
+[agent.paths.linux]
+config_dir = "~/.config/zed"
+extra_config_dirs = ["~/.local/share/zed"]
+
+[[agent]]
+id = "ollama"
+display_name = "Ollama"
+category = "local_model"
+support_level = "basic"
+binaries = ["ollama"]
+gui_executables = ["ollama app.exe", "Ollama.exe"]
+version_args = ["--version"]
+process_keywords = ["ollama", "ollama_llama_server"]
+default_local_port = 11434
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.ollama'
+data_dirs = ['%USERPROFILE%\.ollama\models']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Ollama']
+
+[agent.paths.linux]
+config_dir = "~/.ollama"
+data_dirs = ["~/.ollama/models", "/usr/share/ollama/.ollama/models"]
+
+[[agent]]
+id = "lm_studio"
+display_name = "LM Studio"
+category = "local_model"
+support_level = "basic"
+binaries = ["lms"]
+gui_executables = ["LM Studio.exe"]
+version_args = ["--version"]
+process_keywords = ["LM Studio"]
+default_local_port = 1234
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.lmstudio'
+data_dirs = ['%USERPROFILE%\.lmstudio\models', '%USERPROFILE%\.cache\lm-studio\models']
+bin_dirs = ['%USERPROFILE%\.lmstudio\bin', '%LOCALAPPDATA%\Programs\LM Studio', '%LOCALAPPDATA%\LM-Studio']
+
+[agent.paths.linux]
+config_dir = "~/.lmstudio"
+data_dirs = ["~/.lmstudio/models", "~/.cache/lm-studio/models"]
+
+[[agent]]
+id = "shared_agents_skills"
+display_name = "通用 Skills 目录"
+category = "shared_asset"
+support_level = "basic"
+binaries = []
+process_keywords = []
+
+[agent.paths.windows]
+skills_dir = '%USERPROFILE%\.agents\skills'
+
+[agent.paths.linux]
+skills_dir = "~/.agents/skills"
+
+# ==================== Discovery 发现支持（AI / 网关 / 代理 / 运行时） ====================
+
+[[agent]]
+id = "magpie"
+display_name = "Magpie"
+category = "ai_gateway"
+support_level = "discovery"
+binaries = ["magpie"]
+version_args = ["--version"]
+process_keywords = ["magpie"]
+default_local_port = 3425
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\magpie'
+data_dirs = ['%LOCALAPPDATA%\magpie']
+
+[agent.paths.linux]
+config_dir = "~/.config/magpie"
+data_dirs = ["~/.local/share/magpie"]
+
+[[agent]]
+id = "cc_switch"
+display_name = "CC Switch"
+category = "ai_gateway"
+support_level = "basic"
+binaries = ["cc-switch"]
+gui_executables = ["CC Switch.exe", "cc-switch.exe"]
+version_args = ["--version"]
+process_keywords = ["cc-switch", "CC Switch"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.cc-switch'
+extra_config_dirs = ['%APPDATA%\com.ccswitch.desktop']
+cache_dirs = ['%USERPROFILE%\.cc-switch\logs']
+data_dirs = ['%USERPROFILE%\.cc-switch\backups']
+bin_dirs = ['%LOCALAPPDATA%\Programs\CC Switch']
+
+[agent.paths.linux]
+config_dir = "~/.cc-switch"
+cache_dirs = ["~/.cc-switch/logs"]
+data_dirs = ["~/.cc-switch/backups"]
+
+[[agent]]
+id = "antigravity_tools"
+display_name = "Antigravity Tools"
+category = "ai_gateway"
+support_level = "discovery"
+binaries = []
+gui_executables = ["Antigravity Tools.exe", "antigravity-tools.exe"]
+process_keywords = ["antigravity-tools", "Antigravity Tools"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.antigravity_tools'
+extra_config_dirs = ['%APPDATA%\com.lbjlaq.antigravity-tools']
+cache_dirs = ['%USERPROFILE%\.antigravity_tools\logs']
+
+[agent.paths.linux]
+config_dir = "~/.antigravity_tools"
+
+[[agent]]
+id = "litellm"
+display_name = "LiteLLM"
+category = "ai_gateway"
+support_level = "discovery"
+binaries = ["litellm"]
+version_args = ["--version"]
+process_keywords = ["litellm"]
+default_local_port = 4000
+
+[[agent]]
+id = "one_api"
+display_name = "New API / One API"
+category = "ai_gateway"
+support_level = "discovery"
+binaries = ["new-api", "one-api"]
+process_keywords = ["new-api", "one-api"]
+default_local_port = 3000
+
+[[agent]]
+id = "cherry_studio"
+display_name = "Cherry Studio"
+category = "ai_agent"
+support_level = "basic"
+binaries = []
+gui_executables = ["Cherry Studio.exe"]
+process_keywords = ["Cherry Studio"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\CherryStudio'
+extra_config_dirs = ['%USERPROFILE%\.cherrystudio']
+cache_dirs = ['%APPDATA%\CherryStudio\Cache', '%APPDATA%\CherryStudio\Code Cache', '%APPDATA%\CherryStudio\GPUCache', '%APPDATA%\CherryStudio\logs']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Cherry Studio']
+
+[agent.paths.linux]
+config_dir = "~/.config/CherryStudio"
+extra_config_dirs = ["~/.cherrystudio"]
+
+[[agent]]
+id = "chatbox"
+display_name = "Chatbox"
+category = "ai_agent"
+support_level = "discovery"
+binaries = []
+process_keywords = ["Chatbox"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\xyz.chatboxapp.app'
+
+[agent.paths.linux]
+config_dir = "~/.config/xyz.chatboxapp.app"
+
+[[agent]]
+id = "open_webui"
+display_name = "Open WebUI"
+category = "ai_agent"
+support_level = "discovery"
+binaries = ["open-webui"]
+version_args = ["--version"]
+process_keywords = ["open-webui"]
+default_local_port = 8080
+
+[[agent]]
+id = "jan"
+display_name = "Jan"
+category = "local_model"
+support_level = "discovery"
+binaries = []
+process_keywords = ["Jan.exe"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\Jan'
+extra_config_dirs = ['%USERPROFILE%\jan']
+
+[agent.paths.linux]
+config_dir = "~/.config/Jan"
+extra_config_dirs = ["~/jan"]
+
+[[agent]]
+id = "anythingllm"
+display_name = "AnythingLLM"
+category = "ai_agent"
+support_level = "discovery"
+binaries = []
+process_keywords = ["AnythingLLM"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\anythingllm-desktop'
+
+[agent.paths.linux]
+config_dir = "~/.config/anythingllm-desktop"
+
+[[agent]]
+id = "trae"
+display_name = "Trae"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["trae"]
+gui_executables = ["Trae.exe"]
+version_args = ["--version"]
+process_keywords = ["Trae.exe", "trae"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.trae'
+extra_config_dirs = ['%APPDATA%\Trae']
+skills_dir = '%USERPROFILE%\.trae\skills'
+cache_dirs = ['%APPDATA%\Trae\Cache', '%APPDATA%\Trae\CachedData']
+data_dirs = ['%APPDATA%\Trae']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Trae\bin', '%LOCALAPPDATA%\Programs\Trae']
+
+[agent.paths.linux]
+config_dir = "~/.trae"
+skills_dir = "~/.trae/skills"
+
+[[agent]]
+id = "qoder"
+display_name = "Qoder"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["qoder"]
+gui_executables = ["Qoder.exe"]
+version_args = ["--version"]
+process_keywords = ["Qoder.exe", "qoder"]
+config_dir_env_vars = ["QODER_CONFIG_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.qoder'
+extra_config_dirs = ['%APPDATA%\Qoder']
+skills_dir = '%USERPROFILE%\.qoder\skills'
+data_dirs = ['%APPDATA%\Qoder']
+bin_dirs = ['%LOCALAPPDATA%\Programs\Qoder\bin', '%LOCALAPPDATA%\Programs\Qoder']
+
+[agent.paths.linux]
+config_dir = "~/.qoder"
+skills_dir = "~/.qoder/skills"
+
+[[agent]]
+id = "qoder_cn"
+display_name = "Qoder CN"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["qoder-cn"]
+gui_executables = ["QoderCN.exe"]
+version_args = ["--version"]
+process_keywords = ["QoderCN.exe", "qoder-cn"]
+config_dir_env_vars = ["QODERCN_CONFIG_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.qoder-cn'
+extra_config_dirs = ['%APPDATA%\Qoder CN']
+skills_dir = '%USERPROFILE%\.qoder-cn\skills'
+bin_dirs = ['%LOCALAPPDATA%\Programs\Qoder CN\bin', '%LOCALAPPDATA%\Programs\Qoder CN']
+
+[agent.paths.linux]
+config_dir = "~/.qoder-cn"
+skills_dir = "~/.qoder-cn/skills"
+
+[[agent]]
+id = "zcode"
+display_name = "ZCode"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["zcode"]
+gui_executables = ["ZCode.exe"]
+version_args = ["--version"]
+process_keywords = ["ZCode.exe", "zcode"]
+mcp_schema = "opencode_jsonc"
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.zcode'
+extra_config_dirs = ['%HOME%\.zcode', '%APPDATA%\ZCode']
+mcp_config = '%USERPROFILE%\.zcode\cli\config.json'
+skills_dir = '%USERPROFILE%\.zcode\skills'
+bin_dirs = ['%LOCALAPPDATA%\Programs\ZCode']
+
+[agent.paths.linux]
+config_dir = "~/.zcode"
+mcp_config = "~/.zcode/cli/config.json"
+skills_dir = "~/.zcode/skills"
+
+[[agent]]
+id = "mimo_code"
+display_name = "MiMo Code"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["mimo", "mimocode"]
+version_args = ["--version"]
+process_keywords = ["mimocode", "mimo"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\mimocode'
+extra_config_dirs = ['%USERPROFILE%\.mimo']
+skills_dir = '%USERPROFILE%\.mimo\skills'
+
+[agent.paths.linux]
+config_dir = "~/.config/mimocode"
+extra_config_dirs = ["~/.mimo"]
+skills_dir = "~/.mimo/skills"
+
+[[agent]]
+id = "minimax_code"
+display_name = "MiniMax Code"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["minimax", "mcode"]
+version_args = ["--version"]
+process_keywords = ["minimax"]
+config_dir_env_vars = ["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.minimax'
+skills_dir = '%USERPROFILE%\.minimax\skills'
+
+[agent.paths.linux]
+config_dir = "~/.minimax"
+skills_dir = "~/.minimax/skills"
+
+[[agent]]
+id = "deveco_code"
+display_name = "DevEco Code"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["deveco"]
+version_args = ["--version"]
+process_keywords = ["deveco"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\deveco'
+
+[agent.paths.linux]
+config_dir = "~/.config/deveco"
+
+[[agent]]
+id = "claude_desktop"
+display_name = "Claude Desktop"
+category = "ai_agent"
+support_level = "basic"
+binaries = []
+gui_executables = ["Claude.exe"]
+process_keywords = ["Claude.exe"]
+mcp_schema = "standard_mcp_json"
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\Claude'
+extra_config_dirs = ['%LOCALAPPDATA%\Claude-3p', '%LOCALAPPDATA%\Claude']
+mcp_config = '%APPDATA%\Claude\claude_desktop_config.json'
+
+[agent.paths.linux]
+config_dir = "~/.config/Claude"
+mcp_config = "~/.config/Claude/claude_desktop_config.json"
+
+[[agent]]
+id = "cline_cli"
+display_name = "Cline"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["cline"]
+version_args = ["--version"]
+process_keywords = ["cline"]
+host_tools = ["vscode", "cursor", "windsurf", "antigravity", "trae", "trae_cn", "kiro"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.cline'
+extra_config_dirs = ['%APPDATA%\Code\User\globalStorage\saoudrizwan.claude-dev']
+data_dirs = ['%APPDATA%\Code\User\globalStorage\saoudrizwan.claude-dev']
+
+[agent.paths.linux]
+config_dir = "~/.cline"
+extra_config_dirs = ["~/.config/Code/User/globalStorage/saoudrizwan.claude-dev"]
+data_dirs = ["~/.config/Code/User/globalStorage/saoudrizwan.claude-dev"]
+
+[[agent]]
+id = "t3_code"
+display_name = "T3 Code"
+category = "ai_coding"
+support_level = "basic"
+binaries = []
+gui_executables = ["T3 Code (Alpha).exe", "T3 Code.exe", "t3code.exe"]
+process_keywords = ["t3code", "T3 Code"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.t3'
+extra_config_dirs = ['%LOCALAPPDATA%\t3code', '%APPDATA%\t3code-v2']
+cache_dirs = ['%APPDATA%\t3code-v2\Cache', '%APPDATA%\t3code-v2\Code Cache', '%APPDATA%\t3code-v2\GPUCache']
+data_dirs = ['%USERPROFILE%\.t3\userdata']
+bin_dirs = ['%LOCALAPPDATA%\Programs\t3code']
+
+[agent.paths.linux]
+config_dir = "~/.t3"
+
+[[agent]]
+id = "omo"
+display_name = "OmO"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["omo"]
+version_args = ["--version"]
+process_keywords = ["omo"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.omo'
+
+[agent.paths.linux]
+config_dir = "~/.omo"
+
+[[agent]]
+id = "stepcode"
+display_name = "StepCode"
+category = "ai_coding"
+support_level = "basic"
+binaries = []
+process_keywords = ["stepcode"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.stepcode'
+
+[agent.paths.linux]
+config_dir = "~/.stepcode"
+
+[[agent]]
+id = "mothx"
+display_name = "MothX"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["mothx"]
+version_args = ["--version"]
+process_keywords = ["mothx"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\mothx'
+extra_config_dirs = ['%USERPROFILE%\.mothx']
+
+[agent.paths.linux]
+config_dir = "~/.mothx"
+
+[[agent]]
+id = "reasonix"
+display_name = "Reasonix Studio"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["reasonix"]
+version_args = ["--version"]
+process_keywords = ["reasonix"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.reasonix'
+extra_config_dirs = ['%APPDATA%\reasonix']
+
+[agent.paths.linux]
+config_dir = "~/.reasonix"
+
+[[agent]]
+id = "command_code"
+display_name = "Command Code"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["commandcode"]
+version_args = ["--version"]
+process_keywords = ["commandcode"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.commandcode'
+
+[agent.paths.linux]
+config_dir = "~/.commandcode"
+
+[[agent]]
+id = "openhanako"
+display_name = "OpenHanako"
+category = "ai_agent"
+support_level = "basic"
+binaries = ["hanako"]
+version_args = ["--version"]
+process_keywords = ["hanako"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.hanako'
+
+[agent.paths.linux]
+config_dir = "~/.hanako"
+
+[[agent]]
+id = "atomcode"
+display_name = "AtomCode"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["atomcode"]
+version_args = ["--version"]
+process_keywords = ["atomcode"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.atomcode'
+
+[agent.paths.linux]
+config_dir = "~/.atomcode"
+
+[[agent]]
+id = "snow_cli"
+display_name = "Snow CLI"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["snow"]
+version_args = ["--version"]
+process_keywords = ["snow"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.snow'
+
+[agent.paths.linux]
+config_dir = "~/.snow"
+
+[[agent]]
+id = "qwenpaw"
+display_name = "QwenPaw"
+category = "ai_agent"
+support_level = "basic"
+binaries = []
+process_keywords = ["qwenpaw"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.qwenpaw'
+extra_config_dirs = ['%USERPROFILE%\.copaw']
+
+[agent.paths.linux]
+config_dir = "~/.qwenpaw"
+extra_config_dirs = ["~/.copaw"]
+
+[[agent]]
+id = "alma"
+display_name = "Alma"
+category = "ai_agent"
+support_level = "basic"
+binaries = []
+process_keywords = ["alma"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\alma'
+
+[agent.paths.linux]
+config_dir = "~/.local/share/alma"
+
+[[agent]]
+id = "openchamber"
+display_name = "OpenChamber"
+category = "ai_coding"
+support_level = "basic"
+binaries = []
+process_keywords = ["openchamber"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\openchamber'
+
+[agent.paths.linux]
+config_dir = "~/.config/openchamber"
+
+[[agent]]
+id = "kigi"
+display_name = "Kigi"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["kigi"]
+version_args = ["--version"]
+process_keywords = ["kigi"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.kigi'
+
+[agent.paths.linux]
+config_dir = "~/.kigi"
+
+[[agent]]
+id = "bub"
+display_name = "Bub"
+category = "ai_agent"
+support_level = "basic"
+binaries = ["bub"]
+version_args = ["--version"]
+process_keywords = ["bub"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.bub'
+
+[agent.paths.linux]
+config_dir = "~/.bub"
+
+[[agent]]
+id = "oi"
+display_name = "oi"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["oi"]
+version_args = ["--version"]
+process_keywords = ["oi"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\oi'
+
+[agent.paths.linux]
+config_dir = "~/.config/oi"
+
+[[agent]]
+id = "open_code_review"
+display_name = "Open Code Review"
+category = "ai_coding"
+support_level = "basic"
+binaries = ["ocr"]
+version_args = ["--version"]
+process_keywords = []
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.opencodereview'
+
+[agent.paths.linux]
+config_dir = "~/.opencodereview"
+
+[[agent]]
+id = "devin"
+display_name = "Devin"
+category = "ai_agent"
+support_level = "basic"
+binaries = ["devin"]
+version_args = ["--version"]
+process_keywords = ["devin"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\devin'
+extra_config_dirs = ['%USERPROFILE%\.config\devin']
+
+[agent.paths.linux]
+config_dir = "~/.config/devin"
+
+[[agent]]
+id = "hermes"
+display_name = "Hermes"
+category = "ai_agent"
+support_level = "discovery"
+binaries = ["hermes"]
+version_args = ["--version"]
+process_keywords = ["hermes"]
+config_dir_env_vars = ["HERMES_HOME"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.hermes'
+extra_config_dirs = ['%APPDATA%\hermes']
+
+[agent.paths.linux]
+config_dir = "~/.hermes"
+
+[[agent]]
+id = "openclaw"
+display_name = "OpenClaw"
+category = "ai_agent"
+support_level = "discovery"
+binaries = ["openclaw"]
+version_args = ["--version"]
+process_keywords = ["openclaw"]
+config_dir_env_vars = ["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.openclaw'
+
+[agent.paths.linux]
+config_dir = "~/.openclaw"
+
+[[agent]]
+id = "mihomo"
+display_name = "Mihomo"
+category = "network_tool"
+support_level = "discovery"
+binaries = ["mihomo"]
+version_args = ["-v"]
+process_keywords = ["mihomo", "verge-mihomo"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\mihomo'
+
+[agent.paths.linux]
+config_dir = "~/.config/mihomo"
+
+[[agent]]
+id = "clash_verge_rev"
+display_name = "Clash Verge Rev"
+category = "network_tool"
+support_level = "discovery"
+binaries = []
+process_keywords = ["clash-verge", "verge-mihomo"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\io.github.clash-verge-rev.clash-verge-rev'
+
+[agent.paths.linux]
+config_dir = "~/.config/io.github.clash-verge-rev.clash-verge-rev"
+
+[[agent]]
+id = "v2rayn"
+display_name = "v2rayN"
+category = "network_tool"
+support_level = "discovery"
+binaries = []
+process_keywords = ["v2rayN", "xray", "sing-box"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\v2rayN'
+
+[agent.paths.linux]
+config_dir = "~/.local/share/v2rayN"
+
+[[agent]]
+id = "flclash"
+display_name = "FlClash"
+category = "network_tool"
+support_level = "discovery"
+binaries = []
+process_keywords = ["FlClash", "FlClashCore"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\com.follow.clash'
+
+[agent.paths.linux]
+config_dir = "~/.config/FlClash"
+
+[[agent]]
+id = "mihomo_party"
+display_name = "Mihomo Party"
+category = "network_tool"
+support_level = "discovery"
+binaries = []
+process_keywords = ["mihomo-party", "Mihomo Party"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\mihomo-party'
+
+[agent.paths.linux]
+config_dir = "~/.config/mihomo-party"
+
+[[agent]]
+id = "clash_nyanpasu"
+display_name = "Clash Nyanpasu"
+category = "network_tool"
+support_level = "discovery"
+binaries = []
+process_keywords = ["clash-nyanpasu"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\clash-nyanpasu'
+
+[agent.paths.linux]
+config_dir = "~/.config/clash-nyanpasu"
+
+[[agent]]
+id = "sing_box"
+display_name = "sing-box"
+category = "network_tool"
+support_level = "discovery"
+binaries = ["sing-box"]
+version_args = ["version"]
+process_keywords = ["sing-box"]
+
+[agent.paths.windows]
+config_dir = '%USERPROFILE%\.config\sing-box'
+
+[agent.paths.linux]
+config_dir = "~/.config/sing-box"
+
+[[agent]]
+id = "tailscale"
+display_name = "Tailscale"
+category = "network_tool"
+support_level = "discovery"
+binaries = ["tailscale"]
+version_args = ["version"]
+process_keywords = ["tailscaled", "tailscale-ipn"]
+
+[[agent]]
+id = "wireguard"
+display_name = "WireGuard"
+category = "network_tool"
+support_level = "discovery"
+binaries = ["wg"]
+version_args = ["--version"]
+process_keywords = ["wireguard"]
+
+[[agent]]
+id = "cloudflared"
+display_name = "cloudflared"
+category = "network_tool"
+support_level = "discovery"
+binaries = ["cloudflared"]
+version_args = ["--version"]
+process_keywords = ["cloudflared"]
+
+[[agent]]
+id = "git"
+display_name = "Git"
+category = "runtime"
+support_level = "discovery"
+binaries = ["git"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "gh_cli"
+display_name = "GitHub CLI"
+category = "runtime"
+support_level = "discovery"
+binaries = ["gh"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "node"
+display_name = "Node.js"
+category = "runtime"
+support_level = "discovery"
+binaries = ["node"]
+version_args = ["--version"]
+process_keywords = ["node"]
+
+[[agent]]
+id = "npm"
+display_name = "npm"
+category = "runtime"
+support_level = "discovery"
+binaries = ["npm"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "pnpm"
+display_name = "pnpm"
+category = "runtime"
+support_level = "discovery"
+binaries = ["pnpm"]
+version_args = ["--version"]
+process_keywords = ["pnpm"]
+
+[[agent]]
+id = "yarn"
+display_name = "Yarn"
+category = "runtime"
+support_level = "discovery"
+binaries = ["yarn"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "bun"
+display_name = "Bun"
+category = "runtime"
+support_level = "discovery"
+binaries = ["bun"]
+version_args = ["--version"]
+process_keywords = ["bun"]
+
+[[agent]]
+id = "deno"
+display_name = "Deno"
+category = "runtime"
+support_level = "discovery"
+binaries = ["deno"]
+version_args = ["--version"]
+process_keywords = ["deno"]
+
+[[agent]]
+id = "fnm"
+display_name = "fnm"
+category = "runtime"
+support_level = "discovery"
+binaries = ["fnm"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "nvm"
+display_name = "nvm"
+category = "runtime"
+support_level = "discovery"
+binaries = ["nvm"]
+version_args = ["version"]
+process_keywords = []
+
+[[agent]]
+id = "volta"
+display_name = "Volta"
+category = "runtime"
+support_level = "discovery"
+binaries = ["volta"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "mise"
+display_name = "mise"
+category = "runtime"
+support_level = "discovery"
+binaries = ["mise"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "python"
+display_name = "Python"
+category = "runtime"
+support_level = "discovery"
+binaries = ["python", "python3"]
+version_args = ["--version"]
+process_keywords = ["python"]
+
+[[agent]]
+id = "uv"
+display_name = "uv"
+category = "runtime"
+support_level = "discovery"
+binaries = ["uv"]
+version_args = ["--version"]
+process_keywords = ["uv"]
+
+[[agent]]
+id = "pip"
+display_name = "pip"
+category = "runtime"
+support_level = "discovery"
+binaries = ["pip", "pip3"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "conda"
+display_name = "Conda"
+category = "runtime"
+support_level = "discovery"
+binaries = ["conda"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "poetry"
+display_name = "Poetry"
+category = "runtime"
+support_level = "discovery"
+binaries = ["poetry"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "ruff"
+display_name = "Ruff"
+category = "runtime"
+support_level = "discovery"
+binaries = ["ruff"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "rust"
+display_name = "Rust / Cargo"
+category = "runtime"
+support_level = "discovery"
+binaries = ["cargo", "rustc"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "go"
+display_name = "Go"
+category = "runtime"
+support_level = "discovery"
+binaries = ["go"]
+version_args = ["version"]
+process_keywords = []
+
+[[agent]]
+id = "java"
+display_name = "Java / JDK"
+category = "runtime"
+support_level = "discovery"
+binaries = ["java"]
+version_args = ["-version"]
+process_keywords = []
+
+[[agent]]
+id = "dotnet"
+display_name = ".NET SDK"
+category = "runtime"
+support_level = "discovery"
+binaries = ["dotnet"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "cmake"
+display_name = "CMake"
+category = "runtime"
+support_level = "discovery"
+binaries = ["cmake"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "llvm"
+display_name = "LLVM / Clang"
+category = "runtime"
+support_level = "discovery"
+binaries = ["clang"]
+version_args = ["--version"]
+process_keywords = []
+
+[[agent]]
+id = "docker"
+display_name = "Docker"
+category = "runtime"
+support_level = "discovery"
+binaries = ["docker"]
+version_args = ["--version"]
+process_keywords = ["Docker Desktop", "dockerd"]
+
+[[agent]]
+id = "kubectl"
+display_name = "kubectl"
+category = "runtime"
+support_level = "discovery"
+binaries = ["kubectl"]
+version_args = ["version", "--client"]
+process_keywords = []
+
+[[agent]]
+id = "vscode"
+display_name = "VS Code"
+category = "runtime"
+support_level = "discovery"
+binaries = ["code"]
+gui_executables = ["Code.exe"]
+version_args = ["--version"]
+process_keywords = ["Code.exe"]
+
+[agent.paths.windows]
+config_dir = '%APPDATA%\Code'
+bin_dirs = ['%LOCALAPPDATA%\Programs\Microsoft VS Code\bin', '%LOCALAPPDATA%\Programs\Microsoft VS Code']
+
+[agent.paths.linux]
+config_dir = "~/.config/Code"

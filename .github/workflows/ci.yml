@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+  workflow_dispatch:
+    inputs:
+      run_windows:
+        description: "Run Windows Workspace Clippy & Tests"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Detect Changed Scopes
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust_core: ${{ steps.filter.outputs.rust_core }}
+      rust_desktop: ${{ steps.filter.outputs.rust_desktop }}
+      fmt: ${{ steps.filter.outputs.fmt }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          filters: |
+            frontend:
+              - 'apps/desktop/src/**'
+              - 'apps/desktop/index.html'
+              - 'apps/desktop/package.json'
+              - 'apps/desktop/pnpm-lock.yaml'
+              - 'apps/desktop/tsconfig.json'
+              - 'apps/desktop/vite.config.ts'
+              - '.github/workflows/ci.yml'
+            rust_core:
+              - 'crates/**'
+              - 'rules/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+            rust_desktop:
+              - 'crates/**'
+              - 'rules/**'
+              - 'apps/desktop/src-tauri/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+            fmt:
+              - '**/*.rs'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+
+  frontend:
+    name: Frontend TypeCheck & Build
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm --dir apps/desktop exec tsc --noEmit
+
+      - name: Vite production build
+        run: pnpm --dir apps/desktop build
+
+  rust-linux:
+    name: Rust Format, Clippy & Test (Linux Core + CLI)
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust_core == 'true' || needs.changes.outputs.fmt == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting (workspace)
+        run: cargo fmt --all -- --check
+
+      - uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust_core == 'true'
+        with:
+          shared-key: "ci-linux"
+
+      - name: Run clippy (core + cli)
+        if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust_core == 'true'
+        run: cargo clippy -p envpulse-core -p envpulse-cli --all-targets -- -D warnings
+
+      - name: Run tests (core + cli)
+        if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust_core == 'true'
+        run: cargo test -p envpulse-core -p envpulse-cli
+
+  rust-windows:
+    name: Rust Clippy & Test (Windows Workspace)
+    needs: changes
+    if: (github.event_name == 'workflow_dispatch' && inputs.run_windows) || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust_desktop == 'true')
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link.exe
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $cargoHome, $rustupHome -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipped Defender exclusion: $_"
+          }
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci-windows"
+
+      - name: Build frontend dist for Tauri context
+        run: |
+          pnpm --dir apps/desktop install --frozen-lockfile
+          pnpm --dir apps/desktop build
+
+      - name: Run clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Windows core & CLI tests
+        run: cargo test -p envpulse-core -p envpulse-cli

@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a crash, false positive, or compatibility issue in EnvPulse Desktop or CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! For faster diagnosis, open **Settings → Data & About → Copy Environment Info** in EnvPulse Desktop and paste the output below. Never include real API keys or personal credentials.
+
+  - type: textarea
+    id: env_info
+    attributes:
+      label: Environment Info
+      description: Paste the output from "Copy Environment Info" (or `envpulse --version` and OS details for CLI)
+      placeholder: |
+        EnvPulse: v0.1.0
+        Mode: Standard / Portable
+        OS: Windows 11 ...
+        WebView2: ...
+        Rules: embedded (built-in defaults)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description
+      description: Clear description of the unexpected behavior or false-positive diagnostic
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: How can this issue be reproduced?
+      placeholder: |
+        1. Open page / run `envpulse ...`
+        2. Click action...
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Stack Trace (Optional)
+      description: Paste redacted excerpts from `envpulse.log` ("Open Log Folder") or the crash recovery screen (double-check no secrets remain)
+      render: text

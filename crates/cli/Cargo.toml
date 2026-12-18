@@ -1,0 +1,25 @@
+[package]
+name = "envpulse-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "envpulse"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+envpulse-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

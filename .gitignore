@@ -1,0 +1,64 @@
+# Rust 构建与调试产物
+/target/
+**/*.rs.bk
+*.pdb
+
+# 前端依赖、构建产物与缓存
+apps/desktop/node_modules/
+apps/desktop/dist/
+*.tsbuildinfo
+
+# Tauri 构建自动生成文件
+apps/desktop/src-tauri/gen/
+
+# 本地发布打包产物与校验文件
+/artifacts/
+/release_files/
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+*.zip
+*.tar.gz
+SHA256SUMS.txt
+
+# 绿色便携测试数据与运行日志
+/data/
+/EnvPulseData/
+portable.flag
+.portable
+logs/
+*.log
+
+# 环境变量、密钥与证书（严禁提交）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.credentials*
+
+# 开发者本地工具链调优（避免强制外部贡献者使用 lld-link.exe）
+.cargo/config.toml
+
+# 内部开发过程规格文档
+docs/v0.1-*.md
+
+# IDE 与本地 AI 编程工具工作区
+.vscode/
+.idea/
+.t3/
+.claude/
+.codex/
+.cursor/
+.gemini/
+.opencode/
+
+# 操作系统临时文件
+.DS_Store
+Thumbs.db
+desktop.ini
