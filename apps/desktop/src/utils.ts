@@ -144,9 +144,10 @@ export function maskPublicIp(ip: string, privacyMode: boolean): string {
     return `${a}.${b}.***.***`;
   });
   return v4.replace(
-    /(?<![A-Za-z0-9:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![A-Za-z0-9:])/g,
+    /(?<![A-Za-z0-9:*])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![A-Za-z0-9:*])/g,
     (full) => {
       if (!full.includes(":")) return full;
+      if (!full.includes("::") && full.endsWith(":")) return full;
       if (isPrivateOrLoopbackIpv6(full)) return full;
       const beforeDoubleColon = full.split("::")[0] ?? full;
       const prefixSegs = beforeDoubleColon.split(":").filter((s) => s.length > 0);

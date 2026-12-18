@@ -1,0 +1,285 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as fc from "fast-check";
+import { computeLineDiff } from "../src/diff.ts";
+import {
+  getFindingImpact,
+  getFindingTier,
+  maskPath,
+  maskPublicIp,
+  maskRelayHost,
+  maskSensitiveText,
+} from "../src/utils.ts";
+import type { Finding } from "../src/types.ts";
+
+function lcsLength(a: string[], b: string[]): number {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (a[i] === b[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+  }
+  return dp[0][0];
+}
+
+// ----------------------------------------------------------------------------
+// 1. DiffPreviewModal `computeLineDiff` properties
+// Bug fixed: bag-of-lines Set diff dropped duplicate lines and scrambled order
+// ----------------------------------------------------------------------------
+
+test("prop: computeLineDiff reconstructs exact before/after with duplicates & reordering", async () => {
+  await fc.assert(
+    fc.property(
+      fc.array(fc.constantFrom("a", "b", "c", "  # comment", "x=1", "dup"), {
+        minLength: 0,
+        maxLength: 30,
+      }),
+      fc.array(fc.constantFrom("a", "b", "c", "  # comment", "x=2", "dup"), {
+        minLength: 0,
+        maxLength: 30,
+      }),
+      (beforeArr, afterArr) => {
+        const beforeText = beforeArr.join("\n");
+        const afterText = afterArr.join("\n");
+        const diff = computeLineDiff(beforeText, afterText);
+
+        const reconstructedBefore = diff
+          .filter((l) => l.kind === "keep" || l.kind === "del")
+          .map((l) => l.text);
+        const reconstructedAfter = diff
+          .filter((l) => l.kind === "keep" || l.kind === "add")
+          .map((l) => l.text);
+
+        const expBefore = beforeText ? beforeText.split("\n") : [];
+        const expAfter = afterText ? afterText.split("\n") : [];
+        assert.deepEqual(reconstructedBefore, expBefore);
+        assert.deepEqual(reconstructedAfter, expAfter);
+
+        // Identity check
+        const idDiff = computeLineDiff(beforeText, beforeText);
+        assert.equal(
+          idDiff.every((l) => l.kind === "keep"),
+          true,
+        );
+
+        // Exact LCS optimality when small (DP window)
+        const keptCount = diff.filter((l) => l.kind === "keep").length;
+        assert.equal(keptCount, lcsLength(expBefore, expAfter));
+      },
+    ),
+    { numRuns: 200 },
+  );
+});
+
+test("prop: computeLineDiff large-input (>800 lines) fallback reconstructs exact before/after", async () => {
+  await fc.assert(
+    fc.property(
+      fc.integer({ min: 820, max: 900 }),
+      fc.integer({ min: 0, max: 400 }),
+      (totalLines, editAt) => {
+        const lines = Array.from({ length: totalLines }, (_, i) => `line_${i}`);
+        const edited = [...lines];
+        edited[editAt] = "changed_start";
+        edited[Math.min(totalLines - 1, editAt + 805)] = "changed_end";
+        const bText = lines.join("\n");
+        const aText = edited.join("\n");
+
+        const diff = computeLineDiff(bText, aText);
+        const rb = diff
+          .filter((l) => l.kind === "keep" || l.kind === "del")
+          .map((l) => l.text);
+        const ra = diff
+          .filter((l) => l.kind === "keep" || l.kind === "add")
+          .map((l) => l.text);
+        assert.deepEqual(rb, lines);
+        assert.deepEqual(ra, edited);
+      },
+    ),
+    { numRuns: 40 },
+  );
+});
+
+// ----------------------------------------------------------------------------
+// 2. Frontend privacy masking (`maskPublicIp`, `maskRelayHost`, `maskPath`, `maskSensitiveText`)
+// Bugs fixed: private IPs masked on toggle, compressed IPv6 unmasked,
+// proxy creds & custom relay domains exposed, forward-slash / macOS / WSL paths unmasked
+// ----------------------------------------------------------------------------
+
+const publicIpv4Arb = fc
+  .tuple(
+    fc.integer({ min: 1, max: 223 }),
+    fc.integer({ min: 0, max: 255 }),
+    fc.integer({ min: 0, max: 255 }),
+    fc.integer({ min: 1, max: 254 }),
+  )
+  .filter(
+    ([a, b]) =>
+      a !== 10 &&
+      a !== 127 &&
+      !(a === 100 && b >= 64 && b <= 127) &&
+      !(a === 169 && b === 254) &&
+      !(a === 172 && b >= 16 && b <= 31) &&
+      !(a === 192 && b === 168),
+  );
+
+test("prop: maskPublicIp masks public IPv4/IPv6, preserves loopback/private, and is idempotent", async () => {
+  await fc.assert(
+    fc.property(
+      publicIpv4Arb,
+      fc.integer({ min: 1, max: 254 }),
+      fc.integer({ min: 0x2001, max: 0x2fff }),
+      fc.integer({ min: 0x100, max: 0xfff }),
+      ([a, b, c, d], loopD, v6Seg0, v6Seg1) => {
+        const pubV4 = `${a}.${b}.${c}.${d}`;
+        const privV4 = `192.168.1.${loopD}`;
+        const loopV4 = `127.0.0.${loopD}`;
+        const pubV6 = `${v6Seg0.toString(16)}:${v6Seg1.toString(16)}::1`;
+        const linkV6 = `fe80::${v6Seg1.toString(16)}`;
+
+        assert.equal(maskPublicIp(pubV4, false), pubV4);
+
+        const maskedV4 = maskPublicIp(pubV4, true);
+        assert.equal(maskedV4, `${a}.${b}.***.***`);
+        assert.equal(maskPublicIp(privV4, true), privV4);
+        assert.equal(maskPublicIp(loopV4, true), loopV4);
+
+        const maskedV6 = maskPublicIp(pubV6, true);
+        assert.equal(maskedV6.includes("****:****"), true);
+        assert.equal(maskedV6.includes("::1"), false);
+        assert.equal(maskPublicIp("::1", true), "::1");
+        assert.equal(maskPublicIp(linkV6, true), linkV6);
+
+        const combined = `pub=${pubV4} priv=${privV4} v6=${pubV6}`;
+        const once = maskPublicIp(combined, true);
+        const twice = maskPublicIp(once, true);
+        assert.equal(twice, once);
+      },
+    ),
+    { numRuns: 200 },
+  );
+});
+
+test("prop: maskRelayHost strips credentials even with privacyMode=false and hides custom domains", async () => {
+  await fc.assert(
+    fc.property(
+      fc.constantFrom("http", "https", "socks4", "socks4a", "socks5", "socks5h"),
+      fc.stringMatching(/^u[a-z0-9]{4,8}$/),
+      fc.stringMatching(/^p[a-z0-9]{5,9}$/),
+      fc.stringMatching(/^[a-z]{4,7}$/),
+      fc.stringMatching(/^[a-z]{5,8}$/),
+      fc.constantFrom("com", "net", "io"),
+      fc.integer({ min: 1025, max: 65000 }),
+      fc.constantFrom("api.openai.com", "api.deepseek.com", "openrouter.ai", "127.0.0.1"),
+      (scheme, user, pass, sub, mid, tld, port, official) => {
+        fc.pre(sub !== mid && !sub.includes(mid) && !mid.includes(sub));
+        const customUrl = `${scheme}://${user}:${pass}@${sub}.${mid}.${tld}:${port}/v1`;
+        const offMasked = maskRelayHost(customUrl, false);
+        assert.equal(offMasked.includes(user), false);
+        assert.equal(offMasked.includes(pass), false);
+
+        const onMasked = maskRelayHost(customUrl, true);
+        assert.equal(onMasked.includes(user), false);
+        assert.equal(onMasked.includes(pass), false);
+        assert.equal(onMasked.includes(mid), false);
+        assert.equal(onMasked.includes(`:${port}/v1`), true);
+
+        const officialUrl = `https://${user}:${pass}@${official}:${port}/v1`;
+        const offAuthMasked = maskRelayHost(officialUrl, true);
+        assert.equal(offAuthMasked.includes(user), false);
+        assert.equal(offAuthMasked.includes(official), true);
+      },
+    ),
+    { numRuns: 200 },
+  );
+});
+
+test("prop: maskPath and maskSensitiveText hide multi-OS usernames, tokens, and proxy auth", async () => {
+  await fc.assert(
+    fc.property(
+      fc.stringMatching(/^usr[a-z0-9]{7,12}$/),
+      fc.stringMatching(/^[A-Za-z0-9]{14,20}$/),
+      fc.stringMatching(/^pu[0-9]{4}$/),
+      fc.stringMatching(/^pp[0-9]{4}$/),
+      (uname, tokTail, pu, pp) => {
+        const paths = [
+          `C:\\Users\\${uname}\\.claude\\settings.json`,
+          `C:/Users/${uname}/.codex/config.toml`,
+          `/Users/${uname}/proj`,
+          `/home/${uname}/.config`,
+          `/mnt/c/Users/${uname}/work`,
+        ];
+        for (const p of paths) {
+          assert.equal(maskPath(p, false), p);
+          assert.equal(maskPath(p, true).includes(uname), false);
+        }
+
+        const sample = `Authorization: Bearer eyJ${tokTail} key=sk-${tokTail} gh=ghp_${tokTail} pat=github_pat_${tokTail} p=socks4://${pu}:${pp}@127.0.0.1:7897 path=/Users/${uname}/x`;
+        const redacted = maskSensitiveText(sample, true);
+        assert.equal(redacted.includes(uname), false);
+        assert.equal(redacted.includes(tokTail), false);
+        assert.equal(redacted.includes(pu), false);
+        assert.equal(redacted.includes(pp), false);
+        assert.equal(redacted.includes("127.0.0.1"), true);
+      },
+    ),
+    { numRuns: 200 },
+  );
+});
+
+// ----------------------------------------------------------------------------
+// 3. `getFindingTier` / `getFindingImpact` rule alignment
+// Bug fixed: mismatch between backend `NET_TOOL_OVERRIDE_CONFLICT` and frontend impact switch
+// ----------------------------------------------------------------------------
+
+test("prop: getFindingTier and getFindingImpact align proxy/override conflict rules and always degrade safely", async () => {
+  const baseFinding: Finding = {
+    id: "id",
+    rule_code: "UNKNOWN",
+    severity: "Warning",
+    confidence: "Confirmed",
+    title: "title",
+    explanation: "exp",
+    affected_tools: [],
+    evidences: [],
+  };
+
+  assert.equal(
+    getFindingTier({ ...baseFinding, rule_code: "NET_TOOL_OVERRIDE_CONFLICT" }),
+    "action_required",
+  );
+  assert.equal(
+    getFindingTier({ ...baseFinding, rule_code: "NET_TOOL_PROXY_CONFLICT" }),
+    "action_required",
+  );
+  assert.equal(
+    getFindingImpact({ ...baseFinding, rule_code: "NET_TOOL_OVERRIDE_CONFLICT" }),
+    getFindingImpact({ ...baseFinding, rule_code: "NET_TOOL_PROXY_CONFLICT" }),
+  );
+
+  await fc.assert(
+    fc.property(
+      fc.string({ minLength: 1, maxLength: 40 }),
+      fc.option(fc.constantFrom("action_required" as const, "optional" as const), { nil: undefined }),
+      fc.option(fc.string({ minLength: 0, maxLength: 30 }), { nil: undefined }),
+      (ruleCode, issueTier, impact) => {
+        const f: Finding = {
+          ...baseFinding,
+          rule_code: ruleCode,
+          issue_tier: issueTier,
+          impact,
+        };
+        const tier = getFindingTier(f);
+        assert.equal(tier === "action_required" || tier === "optional", true);
+        const resolvedImpact = getFindingImpact(f);
+        assert.equal(resolvedImpact.length > 0, true);
+      },
+    ),
+    { numRuns: 200 },
+  );
+});

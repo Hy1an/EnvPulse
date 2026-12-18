@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -229,6 +231,29 @@ fn scanner_read_only_probe_and_scan_safety_contracts_are_locked() {
     let agent_src = read_normalized(&scanner_dir.join("agent.rs"));
     assert!(agent_src.contains("if !skip_cache_write"));
     assert!(scanner_mod.contains("scan_agents_with_options"));
+
+    let cli_src = read_normalized(&root.join("crates/cli/src/main.rs"));
+    let full_scan_calls = cli_src.matches("run_full_scan(").count();
+    assert!(full_scan_calls >= 2);
+    assert_eq!(
+        cli_src.matches("read_only_probe: true").count(),
+        full_scan_calls,
+        "every CLI full scan must enable read_only_probe"
+    );
+    for banned in [
+        "save_latest_scan",
+        "update_latest_scan_only",
+        "save_plan",
+        "create_snapshot",
+        "atomic_write_bytes",
+        "remove_file",
+        "fs::write",
+    ] {
+        assert!(
+            !cli_src.contains(banned),
+            "CLI must stay read-only; found `{banned}`"
+        );
+    }
 
     let cache_src = read_normalized(&scanner_dir.join("cache.rs"));
     assert!(cache_src.contains("is_metadata_cloud_placeholder"));

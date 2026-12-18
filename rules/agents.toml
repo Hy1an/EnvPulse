@@ -2,7 +2,7 @@ schema_version = "0.1"
 
 # 支持等级说明：
 # full      = 识别 + 配置解析 + 深度体检 + 受控无损写入 + 快照与 Verify
-# basic     = 识别 + 配置只读解析 + MCP/Skill/缓存体检（不开放自动写回）
+# basic     = 识别 + 配置只读解析 + MCP/Skill/缓存体检（MCP 不开放写入；Skills 可按目录链接接入）
 # discovery = 仅识别安装位置、版本、进程内存与目录占用
 #
 # mcp_schema 说明：

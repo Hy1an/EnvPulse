@@ -89,6 +89,7 @@ pub fn classify_issue_tier(rule_code: &str) -> IssueTier {
         | "NET_SYS_ENV_DRIFT"
         | "NET_ENV_CASE_CONFLICT"
         | "NET_TOOL_OVERRIDE_CONFLICT"
+        | "NET_TOOL_PROXY_CONFLICT"
         | "PATH_REG_TYPE_DOWNGRADED"
         | "MCP_HEALTH_ISSUES"
         | "MCP_CONFIG_PARSE_ERROR"

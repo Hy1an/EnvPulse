@@ -4,7 +4,7 @@ schema_version = "0.1"
 # safe_cache      (绿) = 确定可再生缓存，允许勾选移入回收站/隔离区
 # orphan_residue  (黄) = 主程序已卸载后的残留目录，默认不勾选，需用户确认
 # protected_asset (灰) = 模型权重/对话/记忆/Skills，界面强制锁定禁止勾选
-# restricted      (红) = 运行时动态判定（被进程占用/无权限/无法归属），禁止自动处理
+# restricted      (红) = 预留动态判定等级（被进程占用/无权限/无法归属），禁止自动处理
 #
 # hardlink_heavy 说明：
 # true  = 扫盘时强制基于 FileIndex (Windows) / (dev, ino) (Linux) 去重

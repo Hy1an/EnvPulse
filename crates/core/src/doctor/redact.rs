@@ -31,7 +31,7 @@ fn patterns() -> &'static RedactPatterns {
         )
         .unwrap_or_else(|_| unreachable!()),
         kv_secrets: Regex::new(
-            r#"(?im)(["']?[A-Z0-9_-]*(?:API[-_]?KEY|AUTH[-_]?TOKEN|ACCESS[-_]?TOKEN|REFRESH[-_]?TOKEN|SECRET[-_]?KEY|TOKEN|SECRET|PASSWORD|PASSWD)["']?\s*[=:]\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s"'\r\n,;}\]]+)"#,
+            r#"(?im)(["']?[A-Z0-9_-]*(?:API[-_]?KEY|AUTH[-_]?TOKEN|ACCESS[-_]?TOKEN|REFRESH[-_]?TOKEN|SECRET[-_]?KEY|TOKEN|SECRET|PASSWORD|PASSWD)["']?\s*[=:]\s*)(?:\[REDACTED(?:_[A-Z0-9_]+)?\]|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s"'\r\n,;}\]]+)"#,
         )
         .unwrap_or_else(|_| unreachable!()),
         proxy_auth: Regex::new(r"(?i)(https?|socks5h?|socks4a?)://[^:\s/@]+:[^@\s/]+@")
