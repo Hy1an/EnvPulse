@@ -180,6 +180,13 @@ pub fn clean_cache_items(
         .map(|d| norm_path_str(&d))
         .collect();
 
+    let all_agent_owned_norms: Vec<String> = agent_rules
+        .agent
+        .iter()
+        .flat_map(|ag| ag.declared_owned_paths())
+        .map(|d| norm_path_str(&d))
+        .collect();
+
     let mut freed_bytes = 0u64;
     let mut cleaned_ids = Vec::new();
     let mut moved_paths_log = Vec::new();
@@ -189,9 +196,15 @@ pub fn clean_cache_items(
         let mut id_moved_any = false;
         for dir in dirs {
             let dir_norm = norm_path_str(&dir);
+            let canonical_norm = fs::canonicalize(&dir)
+                .ok()
+                .map(|c| norm_path_str(&c))
+                .unwrap_or_else(|| dir_norm.clone());
             let overlaps_protected = protected_norms.iter().any(|prot| {
                 path_is_same_or_under_norm(&dir_norm, prot)
                     || path_is_same_or_under_norm(prot, &dir_norm)
+                    || path_is_same_or_under_norm(&canonical_norm, prot)
+                    || path_is_same_or_under_norm(prot, &canonical_norm)
             });
             if overlaps_protected {
                 failed_items.push(CleanFailureItem {
@@ -203,14 +216,23 @@ pub fn clean_cache_items(
 
             let overlaps_agent_data = agent_data_norms.iter().any(|dnorm| {
                 dir_norm == *dnorm
+                    || canonical_norm == *dnorm
                     || path_is_same_or_under_norm(dnorm, &dir_norm)
+                    || path_is_same_or_under_norm(dnorm, &canonical_norm)
                     || (risk != CacheRiskLevel::SafeCache
-                        && path_is_same_or_under_norm(&dir_norm, dnorm))
+                        && (path_is_same_or_under_norm(&dir_norm, dnorm)
+                            || path_is_same_or_under_norm(&canonical_norm, dnorm)))
             });
-            if overlaps_agent_data {
+            let encloses_agent_owned = all_agent_owned_norms.iter().any(|owned| {
+                dir_norm == *owned
+                    || canonical_norm == *owned
+                    || path_is_same_or_under_norm(owned, &dir_norm)
+                    || path_is_same_or_under_norm(owned, &canonical_norm)
+            });
+            if overlaps_agent_data || encloses_agent_owned {
                 failed_items.push(CleanFailureItem {
                     path: dir.display().to_string(),
-                    reason: "路径包含工具受保护数据目录，已安全跳过".to_string(),
+                    reason: "路径包含工具受保护数据或配置目录，已安全跳过".to_string(),
                 });
                 continue;
             }
@@ -223,6 +245,10 @@ pub fn clean_cache_items(
             ));
 
             // 1. 优先尝试整目录一次移入回收站，避免万级文件卡顿
+            let is_reparse_or_symlink = fs::symlink_metadata(&dir)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+                || platform.read_skill_link_target(&dir).is_some();
             match platform.move_to_safe_trash(&dir) {
                 Ok(quarantine_opt) => {
                     freed_bytes += bytes;
@@ -234,6 +260,14 @@ pub fn clean_cache_items(
                     moved_paths_log.push(note);
                 }
                 Err(top_err) => {
+                    // 若目标本身是符号链接/Junction，严禁穿透目录展开其子项清理
+                    if is_reparse_or_symlink {
+                        failed_items.push(CleanFailureItem {
+                            path: dir.display().to_string(),
+                            reason: format!("链接目录清理失败（禁止穿透子项）: {top_err}"),
+                        });
+                        continue;
+                    }
                     // 2. 若因目录下某个子文件被占用导致整目录失败，按顶层子项批量移入安全位置并跳过占用项
                     if let Ok(rd) = fs::read_dir(&dir) {
                         let children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();

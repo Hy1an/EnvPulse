@@ -108,7 +108,10 @@ impl<'a> PathCleanupFixer<'a> {
         if let Some(managed) = managed_linux {
             for raw in managed {
                 let norm = self.norm_key(&raw);
-                let exists = expand_path_vars(&raw).exists();
+                let expanded = expand_path_vars(&raw);
+                let exp_str = expanded.to_string_lossy();
+                let has_unexpanded_var = exp_str.contains('$') || exp_str.contains('%');
+                let exists = has_unexpanded_var || expanded.exists();
                 before_entries.push(raw.clone());
                 if !exists {
                     removed_missing += 1;

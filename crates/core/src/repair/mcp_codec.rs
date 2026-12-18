@@ -383,12 +383,17 @@ pub fn upsert_mcp(dialect: McpDialect, content: &str, spec: &CanonicalMcpSpec) -
             let root = CstRootNode::parse(&base, &ParseOptions::default())
                 .map_err(|e| anyhow::anyhow!("解析 OpenCode JSONC 失败: {e}"))?;
             let root_obj = ensure_root_object(&root)?;
-            let mcp_obj = ensure_child_object(&root_obj, "mcp")?;
-            let target_container = if mcp_obj.get("servers").is_some() {
-                ensure_child_object(&mcp_obj, "servers")?
-            } else {
-                mcp_obj
-            };
+            let target_container =
+                if root_obj.get("mcp").is_none() && root_obj.get("mcpServers").is_some() {
+                    ensure_child_object(&root_obj, "mcpServers")?
+                } else {
+                    let mcp_obj = ensure_child_object(&root_obj, "mcp")?;
+                    if mcp_obj.get("servers").is_some() {
+                        ensure_child_object(&mcp_obj, "servers")?
+                    } else {
+                        mcp_obj
+                    }
+                };
             let val = spec_to_cst_value(spec, dialect);
             if let Some(prop) = target_container.get(&spec.name) {
                 prop.set_value(val);
@@ -444,6 +449,13 @@ pub fn remove_mcp(dialect: McpDialect, content: &str, name: &str) -> Result<Stri
                         if let Some(prop) = mcp_obj.get(name) {
                             prop.remove();
                         }
+                    }
+                }
+                if let Some(legacy_servers) =
+                    root_obj.get("mcpServers").and_then(|p| p.object_value())
+                {
+                    if let Some(prop) = legacy_servers.get(name) {
+                        prop.remove();
                     }
                 }
             }
@@ -519,23 +531,33 @@ pub fn patch_mcp_env(
             let root = CstRootNode::parse(body, &ParseOptions::default())
                 .map_err(|e| anyhow::anyhow!("解析 OpenCode JSONC 失败: {e}"))?;
             let root_obj = root.object_value().context("根节点不是 JSON 对象")?;
-            let mcp_obj = root_obj
-                .get("mcp")
-                .and_then(|p| p.object_value())
-                .context("找不到 mcp 对象")?;
-            let container = if mcp_obj.get("servers").is_some() {
-                mcp_obj
-                    .get("servers")
-                    .and_then(|p| p.object_value())
-                    .context("字段 'servers' 存在但不是有效的 JSON 对象")?
+            let entry = if let Some(mcp_obj) = root_obj.get("mcp").and_then(|p| p.object_value()) {
+                let container = if mcp_obj.get("servers").is_some() {
+                    mcp_obj
+                        .get("servers")
+                        .and_then(|p| p.object_value())
+                        .context("字段 'servers' 存在但不是有效的 JSON 对象")?
+                } else {
+                    mcp_obj
+                };
+                container.get(name).and_then(|p| p.object_value())
             } else {
-                mcp_obj
+                None
+            }
+            .or_else(|| {
+                root_obj
+                    .get("mcpServers")
+                    .and_then(|p| p.object_value())
+                    .and_then(|c| c.get(name))
+                    .and_then(|p| p.object_value())
+            })
+            .with_context(|| format!("找不到 MCP Server: {name}"))?;
+            let env_key = if entry.get("environment").is_some() || entry.get("env").is_none() {
+                "environment"
+            } else {
+                "env"
             };
-            let entry = container
-                .get(name)
-                .and_then(|p| p.object_value())
-                .with_context(|| format!("找不到 MCP Server: {name}"))?;
-            let env_obj = ensure_child_object(&entry, "environment")?;
+            let env_obj = ensure_child_object(&entry, env_key)?;
             for (k, v) in env_updates {
                 if let Some(p) = env_obj.get(k) {
                     p.set_value(cst_str(v));

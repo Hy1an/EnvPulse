@@ -1978,3 +1978,193 @@ enabled = true
         "DIRECT"
     );
 }
+
+#[test]
+fn invariant_counterexamples_are_patched() {
+    use envpulse_core::doctor::redact::redact_text_with_public_ips;
+    use envpulse_core::model::{CanonicalMcpSpec, CanonicalMcpTransport, FixPlan};
+    use envpulse_core::platform::current_platform;
+    use envpulse_core::repair::guard::SafeFixer;
+    use envpulse_core::repair::mcp_codec::{read_mcp_spec, remove_mcp, upsert_mcp, McpDialect};
+    use envpulse_core::repair::mcp_fixer::{McpSyncFixer, McpSyncOp};
+    use envpulse_core::repair::skill_fixer::{SkillSyncFixer, SkillSyncOp};
+    use envpulse_core::repair::snapshot::{
+        compute_action_hash, create_snapshot_full_in, create_snapshot_in,
+        rollback_snapshot_with_platform_in, save_plan_with_action_in, verify_and_consume_plan_in,
+    };
+    use envpulse_core::scanner::cache::{measure_dirs_bytes, norm_path_str, prune_nested_dirs};
+
+    let tmp = TempDir::new().unwrap();
+    let plat = current_platform();
+
+    // 1. IPv4-mapped IPv6 公网脱敏 & 私网豁免
+    let mapped = redact_text_with_public_ips("peer=::ffff:203.0.113.42 local=::ffff:127.0.0.1");
+    assert!(
+        !mapped.contains("203.0.113.42"),
+        "IPv4-mapped IPv6 漏脱敏: {mapped}"
+    );
+    assert!(mapped.contains("203.0.113.***"));
+    assert!(mapped.contains("::ffff:127.0.0.1"));
+
+    // 2. 路径规范化折叠 `..` 与嵌套父子目录去重防双倍统计
+    let parent = tmp.path().join("omp_root");
+    let child = parent.join("agent");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(parent.join("root.bin"), vec![1u8; 100]).unwrap();
+    fs::write(child.join("child.bin"), vec![2u8; 250]).unwrap();
+    let with_dotdot = tmp
+        .path()
+        .join("omp_root")
+        .join("sub")
+        .join("..")
+        .join("agent");
+    assert_eq!(norm_path_str(&with_dotdot), norm_path_str(&child));
+    let pruned = prune_nested_dirs(vec![child.clone(), parent.clone()]);
+    assert_eq!(pruned.len(), 1);
+    let (bytes, files) = measure_dirs_bytes(&[parent.clone(), child.clone()], false, plat.as_ref());
+    assert_eq!(bytes, 350);
+    assert_eq!(files, 2);
+
+    // 3. OpenCode 旧版 `mcpServers` 读写删闭环一致
+    let legacy_oc = r#"{
+  "mcpServers": {
+    "srv1": { "command": ["npx", "-y", "demo"], "type": "local", "enabled": true }
+  }
+}"#;
+    let updated_oc = upsert_mcp(
+        McpDialect::OpenCodeJsonc,
+        legacy_oc,
+        &CanonicalMcpSpec {
+            name: "srv2".to_string(),
+            transport: CanonicalMcpTransport::Stdio {
+                command: "uvx".to_string(),
+                args: vec!["tool".to_string()],
+                env: BTreeMap::new(),
+            },
+            enabled: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        read_mcp_spec(McpDialect::OpenCodeJsonc, &updated_oc, "srv2")
+            .unwrap()
+            .is_some()
+    );
+    let removed_oc = remove_mcp(McpDialect::OpenCodeJsonc, &updated_oc, "srv1").unwrap();
+    assert!(
+        read_mcp_spec(McpDialect::OpenCodeJsonc, &removed_oc, "srv1")
+            .unwrap()
+            .is_none()
+    );
+
+    // 4. Absent 文件哨兵与含相同字面量文本的真实文件不可碰撞
+    let sentinel_file = tmp.path().join("sentinel_mcp.json");
+    let snaps_dir = tmp.path().join("snaps");
+    let mcp_fixer = McpSyncFixer::with_path(
+        "claude_code",
+        "Claude Code",
+        McpDialect::StandardJson,
+        sentinel_file.clone(),
+        McpSyncOp::Enable {
+            spec: CanonicalMcpSpec {
+                name: "x".to_string(),
+                transport: CanonicalMcpTransport::Stdio {
+                    command: "echo".to_string(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+                enabled: true,
+            },
+        },
+        snaps_dir.clone(),
+    );
+    let (m_plan, m_fps) = mcp_fixer.plan().unwrap();
+    let m_receipt = create_snapshot_in(&snaps_dir, &m_plan.summary, m_fps, &[]).unwrap();
+    fs::write(&sentinel_file, "__ENVPULSE_FILE_ABSENT__").unwrap();
+    assert!(
+        mcp_fixer.apply_verified(&m_receipt).is_err(),
+        "真实文件即使含哨兵字面量也必须触发 TOCTOU 拦截"
+    );
+
+    // 5. 一次性 Plan 不可重放（首次消费后二次消费失败）
+    let plans_dir = tmp.path().join("plans");
+    let plan = FixPlan {
+        plan_id: "plan_single_use_test".to_string(),
+        finding_id: "TEST".to_string(),
+        summary: "single use".to_string(),
+        ..Default::default()
+    };
+    let h = compute_action_hash(&"payload").unwrap();
+    save_plan_with_action_in(&plans_dir, &plan, &[], "test_tag", &h).unwrap();
+    assert!(verify_and_consume_plan_in(&plans_dir, &plan.plan_id, "test_tag", Some(&h)).is_ok());
+    assert!(verify_and_consume_plan_in(&plans_dir, &plan.plan_id, "test_tag", Some(&h)).is_err());
+
+    // 6. `dir://` 后置冲突检查 & `dir_backups` 回滚清除多余文件并双向校验
+    let shared_root = tmp.path().join("shared_skills");
+    let src_skill = shared_root.join("my-skill");
+    fs::create_dir_all(&src_skill).unwrap();
+    fs::write(src_skill.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
+
+    let agent_skill = tmp.path().join("agent_skills").join("my-skill");
+    fs::create_dir_all(&agent_skill).unwrap();
+    fs::write(agent_skill.join("SKILL.md"), "old local content").unwrap();
+
+    let skill_fixer = SkillSyncFixer::new(
+        plat.as_ref(),
+        shared_root.clone(),
+        snaps_dir.clone(),
+        SkillSyncOp::Link {
+            skill_name: "my-skill".to_string(),
+            target_agent_id: "codex".to_string(),
+            target_agent_name: "Codex".to_string(),
+            target_link_path: agent_skill.clone(),
+        },
+    );
+    let (s_plan, s_fps) = skill_fixer.plan().unwrap();
+    let dirs_bak = skill_fixer.target_dirs_to_backup();
+    let dir_refs: Vec<&std::path::Path> = dirs_bak.iter().map(|p| p.as_path()).collect();
+    let created_links = skill_fixer.created_links_for_snapshot();
+    let s_receipt = create_snapshot_full_in(
+        &snaps_dir,
+        "skill_sync",
+        &s_plan.summary,
+        s_fps,
+        &[],
+        &dir_refs,
+        &created_links,
+        &s_plan.diffs,
+    )
+    .unwrap();
+    assert!(matches!(
+        skill_fixer.apply_verified(&s_receipt).unwrap(),
+        VerifyStatus::Passed { .. }
+    ));
+
+    // 修改 shared_root 中的源文件后，Link 目标（指向新目标或被拆链）触发 dir:// 冲突检查
+    plat.delete_skill_link(&agent_skill).unwrap();
+    fs::create_dir_all(&agent_skill).unwrap();
+    fs::write(agent_skill.join("SKILL.md"), "user edited").unwrap();
+    fs::write(agent_skill.join("extra_user_file.txt"), "extra").unwrap();
+    let non_force_rb =
+        rollback_snapshot_with_platform_in(&snaps_dir, s_receipt.snapshot_id(), plat.as_ref())
+            .unwrap();
+    assert!(
+        non_force_rb.needs_confirmation,
+        "dir:// 目标被外部篡改后非强制回滚必须请求确认"
+    );
+
+    // 强制回滚必须清除多余文件 extra_user_file.txt 并通过双向校验
+    let force_rb = envpulse_core::repair::snapshot::rollback_snapshot_with_platform_force_in(
+        &snaps_dir,
+        s_receipt.snapshot_id(),
+        plat.as_ref(),
+        true,
+    )
+    .unwrap();
+    assert!(force_rb.verified);
+    assert!(!agent_skill.join("extra_user_file.txt").exists());
+    assert_eq!(
+        fs::read_to_string(agent_skill.join("SKILL.md")).unwrap(),
+        "old local content"
+    );
+}

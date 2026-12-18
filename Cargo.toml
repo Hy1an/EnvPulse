@@ -79,6 +79,7 @@ clap = { version = "4", features = ["derive"] }
 # 测试
 tempfile = "3"
 assert_fs = "1"
+proptest = "1"
 
 [profile.dev]
 # 关闭全量 PDB/DWARF 调试符号与增量碎片缓存，将 debug 目录体积从 ~10GB 压降至 ~1GB

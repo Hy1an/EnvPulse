@@ -3,8 +3,7 @@ use crate::model::{
 };
 use crate::platform::current_platform;
 use crate::repair::guard::{
-    assert_fingerprints_unchanged, compute_file_fingerprint, compute_text_fingerprint, GuardError,
-    SafeFixer, SnapshotReceipt,
+    assert_fingerprints_unchanged, compute_file_fingerprint, GuardError, SafeFixer, SnapshotReceipt,
 };
 use crate::repair::mcp_codec::{
     patch_mcp_env, read_mcp_spec, redact_sensitive_diff, remove_mcp, upsert_mcp, validate_syntax,
@@ -140,7 +139,11 @@ impl McpSyncFixer {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok((
                 false,
                 String::new(),
-                compute_text_fingerprint(uri, "__ENVPULSE_FILE_ABSENT__"),
+                TargetFingerprint {
+                    target_uri: uri,
+                    content_sha256: "__ENVPULSE_FILE_ABSENT__".to_string(),
+                    modified_epoch_ms: None,
+                },
             )),
             Err(e) => Err(GuardError::FingerprintReadFailed {
                 target_uri: uri,

@@ -48,3 +48,4 @@ windows.workspace = true
 
 [dev-dependencies]
 assert_fs.workspace = true
+proptest.workspace = true

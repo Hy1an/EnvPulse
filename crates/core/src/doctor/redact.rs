@@ -43,7 +43,7 @@ fn patterns() -> &'static RedactPatterns {
         public_ipv4: Regex::new(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}\b")
             .unwrap_or_else(|_| unreachable!()),
         ip_token: Regex::new(
-            r"(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3}",
+            r"(?i)(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3}",
         )
         .unwrap_or_else(|_| unreachable!()),
     })
@@ -109,6 +109,9 @@ fn is_public_routable_ip(addr: IpAddr) -> bool {
                 && oct[0] != 0
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_routable_ip(IpAddr::V4(v4));
+            }
             let seg = v6.segments();
             let is_ula = (seg[0] & 0xfe00) == 0xfc00;
             let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
@@ -152,6 +155,13 @@ pub fn redact_public_ip(ip: &str) -> String {
             IpAddr::V6(v6) => {
                 if v6.is_loopback() {
                     trimmed.to_string()
+                } else if let Some(v4) = v6.to_ipv4_mapped() {
+                    if v4.is_loopback() {
+                        trimmed.to_string()
+                    } else {
+                        let o = v4.octets();
+                        format!("::ffff:{}.{}.{}.***", o[0], o[1], o[2])
+                    }
                 } else {
                     let seg = v6.segments();
                     format!("{:x}:{:x}:****:****", seg[0], seg[1])

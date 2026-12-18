@@ -8,7 +8,7 @@ use crate::repair::snapshot::atomic_write_bytes;
 use crate::rules::{app_data_dir, expand_path_vars, AgentRule, AgentsRuleSet};
 use crate::scanner::cache::{
     measure_dirs_bytes_cached, measure_dirs_bytes_excluding, norm_path_str,
-    path_is_same_or_under_norm, DirMeasureCache,
+    path_is_same_or_under_norm, prune_nested_dirs, DirMeasureCache,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -855,14 +855,13 @@ pub fn scan_agents_with_options(
                     }
 
                     // 收集所有其他 Agent 的严格子路径，防止父目录工具（如 ~/.gemini）把子工具（如 Antigravity）占用算成自己的
-                    let mut cfg_dirs_to_measure: Vec<PathBuf> = Vec::new();
-                    let mut seen_cfg_norms = HashSet::new();
-                    for cand in primary_cfg.iter().chain(extra_cfgs.iter()) {
-                        let norm = norm_path_str(cand);
-                        if seen_cfg_norms.insert(norm) {
-                            cfg_dirs_to_measure.push(cand.clone());
-                        }
-                    }
+                    let cfg_dirs_to_measure: Vec<PathBuf> = prune_nested_dirs(
+                        primary_cfg
+                            .iter()
+                            .chain(extra_cfgs.iter())
+                            .cloned()
+                            .collect(),
+                    );
                     let cfg_norms_for_agent: Vec<String> = cfg_dirs_to_measure
                         .iter()
                         .map(|p| norm_path_str(p))

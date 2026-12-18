@@ -122,7 +122,7 @@ impl<'a> PathAppendFixer<'a> {
         let mut after_entries = before_entries.clone();
         let mut added = Vec::new();
         for d in &self.dirs_to_add {
-            let trimmed = d.trim();
+            let trimmed = d.trim().trim_matches('"').trim();
             if trimmed.is_empty() {
                 continue;
             }

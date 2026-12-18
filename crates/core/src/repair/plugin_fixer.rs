@@ -592,7 +592,11 @@ impl PluginToggleFixer {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok((
                 false,
                 String::new(),
-                compute_text_fingerprint(uri, "__ENVPULSE_FILE_ABSENT__"),
+                TargetFingerprint {
+                    target_uri: uri,
+                    content_sha256: "__ENVPULSE_FILE_ABSENT__".to_string(),
+                    modified_epoch_ms: None,
+                },
             )),
             Err(e) => Err(GuardError::FingerprintReadFailed {
                 target_uri: uri,

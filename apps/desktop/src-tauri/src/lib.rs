@@ -407,10 +407,10 @@ async fn plan_mcp_sync_cmd(
         .try_lock()
         .map_err(|_| "当前正在执行另一项扫描/修复/清理操作，请稍候完成".to_string())?;
     tokio::task::spawn_blocking(move || {
-        let action_hash =
-            compute_action_hash(&(&target_agent_id, &op)).map_err(|e| e.to_string())?;
         let rules = LoadedRules::load(None).map_err(|e| e.to_string())?;
         let hydrated_op = prepare_mcp_op(op, &rules);
+        let action_hash =
+            compute_action_hash(&(&target_agent_id, &hydrated_op)).map_err(|e| e.to_string())?;
         let agent = rules
             .agents
             .agent
@@ -439,12 +439,12 @@ async fn apply_mcp_sync_cmd(
         .try_lock()
         .map_err(|_| "当前正在执行另一项扫描/修复/清理操作，请稍候完成".to_string())?;
     tokio::task::spawn_blocking(move || {
-        let action_hash =
-            compute_action_hash(&(&target_agent_id, &op)).map_err(|e| e.to_string())?;
-        let stored = verify_and_consume_plan(&plan_id, "mcp_sync", Some(&action_hash))
-            .map_err(|e| e.to_string())?;
         let rules = LoadedRules::load(None).map_err(|e| e.to_string())?;
         let hydrated_op = prepare_mcp_op(op, &rules);
+        let action_hash =
+            compute_action_hash(&(&target_agent_id, &hydrated_op)).map_err(|e| e.to_string())?;
+        let stored = verify_and_consume_plan(&plan_id, "mcp_sync", Some(&action_hash))
+            .map_err(|e| e.to_string())?;
         let agent = rules
             .agents
             .agent

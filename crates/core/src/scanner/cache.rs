@@ -114,20 +114,91 @@ impl DirMeasureCache {
 }
 
 pub fn norm_path_str(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    let base = if cfg!(windows) {
-        let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-        stripped.replace('/', "\\").to_ascii_lowercase()
+    use std::path::Component;
+    let raw = p.to_string_lossy();
+    let cleaned = if cfg!(windows) {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\")
     } else {
-        s.to_string()
+        raw.to_string()
     };
+
+    // 词法级折叠 `.` 与 `..`，防止 `a/b/../c` 绕过前缀包含判定
+    let mut stack: Vec<String> = Vec::new();
+    let mut prefix_str: Option<String> = None;
+    let mut has_root = false;
+    for comp in Path::new(&cleaned).components() {
+        match comp {
+            Component::Prefix(pr) => {
+                prefix_str = Some(pr.as_os_str().to_string_lossy().to_string());
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !stack.is_empty() && stack.last().is_some_and(|s| s != "..") {
+                    stack.pop();
+                } else if !has_root {
+                    stack.push("..".to_string());
+                }
+            }
+            Component::Normal(seg) => {
+                stack.push(seg.to_string_lossy().to_string());
+            }
+        }
+    }
+
     let sep = if cfg!(windows) { '\\' } else { '/' };
+    let mut out = String::new();
+    if let Some(pr) = prefix_str {
+        out.push_str(&pr);
+    }
+    if has_root {
+        out.push(sep);
+    }
+    for (idx, seg) in stack.iter().enumerate() {
+        if idx > 0 {
+            out.push(sep);
+        }
+        out.push_str(seg);
+    }
+
+    let base = if cfg!(windows) {
+        out.to_ascii_lowercase()
+    } else {
+        out
+    };
     let trimmed = base.trim_end_matches(sep);
     if trimmed.is_empty() && !base.is_empty() {
         sep.to_string()
     } else {
         trimmed.to_string()
     }
+}
+
+/// 剪枝嵌套路径：去除重复项及已被祖先目录包含的后代目录，防止空间统计重复叠加
+pub fn prune_nested_dirs(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut pairs: Vec<(String, PathBuf)> = Vec::with_capacity(dirs.len());
+    for d in dirs {
+        let norm = norm_path_str(&d);
+        if !norm.is_empty() {
+            pairs.push((norm, d));
+        }
+    }
+    pairs.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    let mut kept_norms: Vec<String> = Vec::new();
+    let mut kept_paths: Vec<PathBuf> = Vec::new();
+    for (norm, path) in pairs {
+        if kept_norms
+            .iter()
+            .any(|anc| path_is_same_or_under_norm(&norm, anc))
+        {
+            continue;
+        }
+        kept_norms.push(norm);
+        kept_paths.push(path);
+    }
+    kept_paths
 }
 
 pub fn path_is_same_or_under_norm(child_norm: &str, parent_norm: &str) -> bool {
@@ -158,6 +229,10 @@ pub fn measure_dirs_bytes_cached(
     if dirs.is_empty() {
         return (0, 0);
     }
+    let dirs = prune_nested_dirs(dirs.to_vec());
+    if dirs.is_empty() {
+        return (0, 0);
+    }
 
     // 非硬链接密集目录可直接逐个命中单目录缓存并并行累加，彻底避免重复遍历
     if !hardlink_heavy || dirs.len() == 1 {
@@ -181,7 +256,7 @@ pub fn measure_dirs_bytes_cached(
         return (total_bytes, total_files);
     }
 
-    measure_dirs_bytes_excluding(dirs, &[], true, platform)
+    measure_dirs_bytes_excluding(&dirs, &[], true, platform)
 }
 
 fn walk_dir_fast_bytes(
@@ -323,25 +398,21 @@ pub fn measure_dirs_bytes_excluding(
     platform: &dyn PlatformAdapter,
 ) -> (u64, u64) {
     let exclude_norms: Vec<String> = exclude_dirs.iter().map(|p| norm_path_str(p)).collect();
-    let mut seen_roots: HashSet<String> = HashSet::new();
     let mut valid_roots: Vec<PathBuf> = Vec::new();
 
-    for dir in dirs {
-        let dir_norm = norm_path_str(dir);
-        if !seen_roots.insert(dir_norm.clone()) {
-            continue;
-        }
+    for dir in prune_nested_dirs(dirs.to_vec()) {
+        let dir_norm = norm_path_str(&dir);
         if exclude_norms
             .iter()
             .any(|ex| path_is_same_or_under_norm(&dir_norm, ex))
         {
             continue;
         }
-        let Ok(root_meta) = std::fs::symlink_metadata(dir) else {
+        let Ok(root_meta) = std::fs::symlink_metadata(&dir) else {
             continue;
         };
         if root_meta.file_type().is_symlink()
-            || platform.read_skill_link_target(dir).is_some()
+            || platform.read_skill_link_target(&dir).is_some()
             || platform.is_metadata_cloud_placeholder(&root_meta)
         {
             continue;

@@ -3,7 +3,9 @@ use crate::platform::{is_path_cloud_placeholder_native, PlatformAdapter, Platfor
 use crate::repair::guard::{
     assert_fingerprints_unchanged, compute_text_fingerprint, SafeFixer, SnapshotReceipt,
 };
-use crate::repair::snapshot::{copy_dir_recursive, rollback_snapshot_with_platform_force_in};
+use crate::repair::snapshot::{
+    copy_dir_recursive, record_after_fingerprints_in, rollback_snapshot_with_platform_force_in,
+};
 use crate::rules::{app_data_dir, expand_path_vars, AgentRule, AgentsRuleSet};
 use anyhow::{Context, Result};
 use jwalk::WalkDir;
@@ -81,6 +83,24 @@ pub fn compute_dir_content_sha256(dir: &Path) -> Option<String> {
         hasher.update(b"\n");
     }
     Some(format!("{:x}", hasher.finalize()))
+}
+
+pub(crate) fn compute_dir_target_fingerprint(
+    platform: &dyn PlatformAdapter,
+    path: &Path,
+) -> TargetFingerprint {
+    let uri = format!("dir://{}", path.display());
+    if let Some(target) = platform.read_skill_link_target(path) {
+        let resolved = resolve_link_target(path, &target);
+        return compute_text_fingerprint(uri, &format!("link->{}", resolved.display()));
+    }
+    if let Some(sha) = compute_dir_content_sha256(path) {
+        return compute_text_fingerprint(uri, &format!("dir:{sha}"));
+    }
+    if fs::symlink_metadata(path).is_ok() {
+        return compute_text_fingerprint(uri, "broken_link");
+    }
+    compute_text_fingerprint(uri, "absent")
 }
 
 fn resolve_link_target(link_path: &Path, raw_target: &Path) -> PathBuf {
@@ -274,18 +294,7 @@ impl<'a> SkillSyncFixer<'a> {
     }
 
     fn compute_target_fingerprint(&self, path: &Path) -> TargetFingerprint {
-        let uri = format!("dir://{}", path.display());
-        if let Some(target) = self.platform.read_skill_link_target(path) {
-            let resolved = resolve_link_target(path, &target);
-            return compute_text_fingerprint(uri, &format!("link->{}", resolved.display()));
-        }
-        if let Some(sha) = compute_dir_content_sha256(path) {
-            return compute_text_fingerprint(uri, &format!("dir:{sha}"));
-        }
-        if fs::symlink_metadata(path).is_ok() {
-            return compute_text_fingerprint(uri, "broken_link");
-        }
-        compute_text_fingerprint(uri, "absent")
+        compute_dir_target_fingerprint(self.platform, path)
     }
 
     fn rollback_failed_apply(&self, receipt: &SnapshotReceipt, reason: &str) -> VerifyStatus {
@@ -519,6 +528,12 @@ impl SafeFixer for SkillSyncFixer<'_> {
                     ));
                 }
                 if compute_dir_content_sha256(&dest).as_deref() == Some(expected_sha.as_str()) {
+                    let after_fp = self.compute_target_fingerprint(&dest);
+                    let _ = record_after_fingerprints_in(
+                        &self.snapshots_root,
+                        receipt.snapshot_id(),
+                        vec![after_fp],
+                    );
                     Ok(VerifyStatus::Passed {
                         message: format!(
                             "已将 Skill「{}」导入共享源库 {}（SHA-256 一致性校验通过）",
@@ -587,6 +602,12 @@ impl SafeFixer for SkillSyncFixer<'_> {
                     });
 
                 if verified {
+                    let after_fp = self.compute_target_fingerprint(target_link_path);
+                    let _ = record_after_fingerprints_in(
+                        &self.snapshots_root,
+                        receipt.snapshot_id(),
+                        vec![after_fp],
+                    );
                     Ok(VerifyStatus::Passed {
                         message: format!(
                             "已安全建立链接 {} -> {}",
@@ -916,6 +937,19 @@ pub fn unify_skill_apply(
                 ag.display_name
             )));
         }
+    }
+
+    let mut after_fps = Vec::new();
+    if !paths_equivalent(baseline_source_dir, &shared_dest) {
+        after_fps.push(compute_dir_target_fingerprint(platform, &shared_dest));
+    }
+    for ag in &unique_agents {
+        if let Ok(p) = SkillSyncFixer::resolve_agent_skill_path(ag, skill_name) {
+            after_fps.push(compute_dir_target_fingerprint(platform, &p));
+        }
+    }
+    if !after_fps.is_empty() {
+        let _ = record_after_fingerprints_in(snapshots_root, receipt.snapshot_id(), after_fps);
     }
 
     Ok(VerifyStatus::Passed {

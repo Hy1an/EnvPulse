@@ -308,25 +308,48 @@ pub fn verify_and_consume_plan_in(
     expected_action_tag: &str,
     expected_action_hash: Option<&str>,
 ) -> Result<StoredPlan> {
-    let stored = load_plan_in(plans_dir, plan_id)?;
-    if stored.action_tag.as_deref() != Some(expected_action_tag) {
-        anyhow::bail!(
-            "修复计划 {plan_id} 与当前操作类型不匹配（期望 {expected_action_tag}，实际 {:?}）",
-            stored.action_tag
-        );
-    }
-    match (expected_action_hash, stored.action_hash.as_deref()) {
-        (Some(expected), Some(actual)) if expected == actual => {}
-        (None, None) => {}
-        _ => {
-            anyhow::bail!("修复计划 {plan_id} 的参数摘要与当前提交的操作不一致，请重新预览 Diff");
-        }
-    }
+    validate_safe_id(plan_id)?;
     let path = plans_dir.join(format!("{plan_id}.json"));
-    if path.is_file() {
-        let _ = fs::remove_file(&path);
-    }
-    Ok(stored)
+    let claim_path = plans_dir.join(format!("{plan_id}.claiming.{}.json", uuid::Uuid::new_v4()));
+    // 原子重命名抢占消费权，防止并发重复读取同一个一次性 Plan
+    fs::rename(&path, &claim_path).with_context(|| {
+        format!("找不到或已被消费修复计划 {plan_id}，请重新执行体检并预览 Diff")
+    })?;
+
+    let read_res = (|| -> Result<StoredPlan> {
+        let raw = fs::read_to_string(&claim_path)
+            .with_context(|| format!("读取修复计划 {plan_id} 失败"))?;
+        let stored: StoredPlan = serde_json::from_str(&raw)?;
+        let now = Utc::now().timestamp();
+        if stored.created_at_epoch_secs > now + 5 {
+            anyhow::bail!("修复计划 {plan_id} 的时间戳异常（晚于当前系统时间），请重新预览 Diff");
+        }
+        let effective_ttl = stored.ttl_secs.clamp(1, MAX_PLAN_TTL_SECS);
+        if now.saturating_sub(stored.created_at_epoch_secs) > effective_ttl {
+            anyhow::bail!("修复计划 {plan_id} 已超过 15 分钟有效期，请重新预览 Diff");
+        }
+        if stored.action_tag.as_deref() != Some(expected_action_tag) {
+            let _ = fs::rename(&claim_path, &path);
+            anyhow::bail!(
+                "修复计划 {plan_id} 与当前操作类型不匹配（期望 {expected_action_tag}，实际 {:?}）",
+                stored.action_tag
+            );
+        }
+        match (expected_action_hash, stored.action_hash.as_deref()) {
+            (Some(expected), Some(actual)) if expected == actual => {}
+            (None, None) => {}
+            _ => {
+                let _ = fs::rename(&claim_path, &path);
+                anyhow::bail!(
+                    "修复计划 {plan_id} 的参数摘要与当前提交的操作不一致，请重新预览 Diff"
+                );
+            }
+        }
+        Ok(stored)
+    })();
+
+    let _ = fs::remove_file(&claim_path);
+    read_res
 }
 
 fn prune_expired_plans(plans_dir: &Path, now: i64) {
@@ -704,18 +727,21 @@ fn read_user_path_for_uri(platform: &dyn PlatformAdapter, target_uri: &str) -> R
 }
 
 fn verify_dir_restored_recursive(bak_dir: &Path, target_dir: &Path) -> bool {
-    let Ok(rd) = fs::read_dir(bak_dir) else {
+    let Ok(rd_bak) = fs::read_dir(bak_dir) else {
         return false;
     };
-    for entry in rd.flatten() {
+    let mut expected_names = HashSet::new();
+    for entry in rd_bak.flatten() {
         let Ok(ft) = entry.file_type() else {
             return false;
         };
         if ft.is_symlink() {
             continue;
         }
+        let name = entry.file_name();
+        expected_names.insert(name.clone());
         let bak_path = entry.path();
-        let target_path = target_dir.join(entry.file_name());
+        let target_path = target_dir.join(&name);
         if ft.is_dir() {
             if !target_path.is_dir() || !verify_dir_restored_recursive(&bak_path, &target_path) {
                 return false;
@@ -725,6 +751,15 @@ fn verify_dir_restored_recursive(bak_dir: &Path, target_dir: &Path) -> bool {
                 (Ok(a), Ok(b)) if a == b => {}
                 _ => return false,
             }
+        }
+    }
+    // 双向校验：目标目录不得残留备份中不存在的多余文件/目录/符号链接
+    let Ok(rd_tgt) = fs::read_dir(target_dir) else {
+        return false;
+    };
+    for entry in rd_tgt.flatten() {
+        if !expected_names.contains(&entry.file_name()) {
+            return false;
         }
     }
     true
@@ -818,6 +853,17 @@ pub fn rollback_snapshot_with_platform_force_in(
                         ));
                     }
                 }
+            } else if let Some(dir_str) = expected.target_uri.strip_prefix("dir://") {
+                let p = Path::new(dir_str);
+                let cur_fp =
+                    crate::repair::skill_fixer::compute_dir_target_fingerprint(platform, p);
+                if cur_fp.content_sha256 != expected.content_sha256 {
+                    conflict_items.push(build_diff_item(
+                        dir_str,
+                        "(目录或链接在快照应用后已被外部修改)",
+                        "(快照应用完成时的目录状态)",
+                    ));
+                }
             }
         }
 
@@ -885,8 +931,14 @@ pub fn rollback_snapshot_with_platform_force_in(
 
     // 3.5 安全拆除本次新建的 Skill 链接 + 还原覆盖前备份的独立目录
     for link_path in &meta.created_links {
-        if fs::symlink_metadata(link_path).is_ok() {
-            platform.delete_skill_link(link_path)?;
+        if let Ok(md) = fs::symlink_metadata(link_path) {
+            let is_link =
+                platform.read_skill_link_target(link_path).is_some() || md.file_type().is_symlink();
+            if is_link {
+                platform.delete_skill_link(link_path)?;
+            } else {
+                platform.move_to_safe_trash(link_path)?;
+            }
         }
         restored_items += 1;
     }
@@ -899,6 +951,9 @@ pub fn rollback_snapshot_with_platform_force_in(
                 .unwrap_or(false);
         if is_link {
             platform.delete_skill_link(&db.original_path)?;
+        } else if db.original_path.exists() {
+            // 先将现存目录安全移入回收站/隔离区，防止回滚后残留多余文件
+            platform.move_to_safe_trash(&db.original_path)?;
         }
         copy_dir_recursive(&bak_dir, &db.original_path)?;
         restored_items += 1;
