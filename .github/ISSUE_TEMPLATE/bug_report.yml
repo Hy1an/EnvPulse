@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! For faster diagnosis, open **Settings → Data & About → Copy Environment Info** in EnvPulse Desktop and paste the output below. Never include real API keys or personal credentials.
+        Thanks for reporting! For faster diagnosis, open **Settings → About → Copy Environment Info** in EnvPulse Desktop and paste the output below. Never include real API keys or personal credentials.
 
   - type: textarea
     id: env_info
