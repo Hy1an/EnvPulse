@@ -14,7 +14,8 @@ use envpulse_core::platform::current_platform;
 use envpulse_core::probe::leak::{evaluate_webrtc_candidates_async, test_ip_provider_url};
 use envpulse_core::probe::readiness::scan_readiness;
 use envpulse_core::repair::executor::{
-    clean_cache_items, terminate_process_checked, CleanCacheReport, TerminateProcessReport,
+    clean_cache_items, preview_cache_clean, terminate_process_checked, CacheCleanPreviewReport,
+    CleanCacheReport, TerminateProcessReport,
 };
 use envpulse_core::repair::guard::SafeFixer;
 use envpulse_core::repair::mcp_fixer::{McpSyncFixer, McpSyncOp};
@@ -440,6 +441,18 @@ async fn apply_ps_exec_policy_cmd(op_lock: State<'_, GlobalOpLock>) -> Result<St
     tokio::task::spawn_blocking(|| apply_ps_execution_policy_fix().map_err(|e| e.to_string()))
         .await
         .map_err(|e| format!("后台执行失败: {e}"))?
+}
+
+#[tauri::command]
+async fn preview_cache_clean_cmd(ids: Vec<String>) -> Result<CacheCleanPreviewReport, String> {
+    let rules = LoadedRules::load(None).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let platform = current_platform();
+        preview_cache_clean(&ids, &rules.caches, &rules.agents, platform.as_ref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台预览缓存清单异常: {e}"))?
 }
 
 #[tauri::command]
@@ -1320,6 +1333,7 @@ pub fn run() {
             plan_path_append_cmd,
             apply_path_append_cmd,
             apply_ps_exec_policy_cmd,
+            preview_cache_clean_cmd,
             clean_cache_items_cmd,
             terminate_process_cmd,
             load_cached_scan,

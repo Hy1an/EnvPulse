@@ -45,9 +45,6 @@ logs/
 # 开发者本地工具链调优（避免强制外部贡献者使用 lld-link.exe）
 .cargo/config.toml
 
-# 内部开发过程规格文档
-docs/v0.1-*.md
-
 # IDE 与本地 AI 编程工具工作区
 .vscode/
 .idea/

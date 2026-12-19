@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, Check, FolderOpen, Lock, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Eye,
+  FolderOpen,
+  Lock,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import {
   AppModal,
   AppTooltip,
@@ -9,6 +17,7 @@ import {
   NoticeBanner,
 } from "../components/Visuals";
 import type {
+  CacheCleanPreviewReport,
   CacheRiskLevel,
   CleanCacheReport,
   FullScanReport,
@@ -47,6 +56,14 @@ export function CachesPage({
   const [cleaning, setCleaning] = useState(false);
   const [cleanResult, setCleanResult] = useState<CleanCacheReport | null>(null);
   const [cleanErr, setCleanErr] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"selected" | "recommended_safe">(
+    "recommended_safe",
+  );
+  const [previewReport, setPreviewReport] =
+    useState<CacheCleanPreviewReport | null>(null);
+  const [previewErr, setPreviewErr] = useState<string | null>(null);
 
   useEffect(() => {
     const validIds = new Set(
@@ -92,6 +109,51 @@ export function CachesPage({
   const selectedOrphans = selectedItems.filter(
     (i) => i.risk_level === "OrphanResidue",
   );
+  const protectedAndExcludedItems = report.cache_report.items.filter(
+    (i) =>
+      i.risk_level === "ProtectedAsset" ||
+      i.risk_level === "Restricted" ||
+      (i.risk_level === "OrphanResidue" && !selectedIds.has(i.id)),
+  );
+
+  const openDryRunPreview = async () => {
+    const hasSelected = selectedItems.length > 0;
+    const targetItems = hasSelected
+      ? selectedItems
+      : report.cache_report.items.filter(
+          (i) => i.risk_level === "SafeCache" && i.size_bytes > 0,
+        );
+    setPreviewMode(hasSelected ? "selected" : "recommended_safe");
+    setPreviewErr(null);
+    setPreviewReport(null);
+    setPreviewOpen(true);
+
+    if (targetItems.length === 0) {
+      setPreviewReport({
+        items: [],
+        skipped_items: [],
+        estimated_free_bytes: 0,
+        total_files: 0,
+        total_paths: 0,
+      });
+      return;
+    }
+
+    setPreviewLoading(true);
+    try {
+      const res = await invoke<CacheCleanPreviewReport>(
+        "preview_cache_clean_cmd",
+        {
+          ids: targetItems.map((i) => i.id),
+        },
+      );
+      setPreviewReport(res);
+    } catch (e) {
+      setPreviewErr(String(e));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   const executeClean = async () => {
     if (selectedItems.length === 0 || cleaning) return;
@@ -167,21 +229,31 @@ export function CachesPage({
         />
 
         <div className="min-w-56 flex-1 space-y-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-[15px] font-semibold">存储空间分布</h3>
               <p className={`mt-0.5 text-xs tabular-nums ${textMuted}`}>
                 已扫描总计 {formatBytes(safe + orphan + prot)} ·
-                受保护资产已自动锁定
+                会话记录、插件配置与模型权重已默认锁定且不勾选
               </p>
             </div>
-            <button
-              type="button"
-              onClick={selectAllSafe}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${ghostBtnCls}`}
-            >
-              全选安全缓存
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void openDryRunPreview()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${ghostBtnCls}`}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>只预览清理清单</span>
+              </button>
+              <button
+                type="button"
+                onClick={selectAllSafe}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${ghostBtnCls}`}
+              >
+                全选安全缓存
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
@@ -440,7 +512,15 @@ export function CachesPage({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void openDryRunPreview()}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${ghostBtnCls}`}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>只预览</span>
+            </button>
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
@@ -460,6 +540,265 @@ export function CachesPage({
           </div>
         </div>
       )}
+
+      {/* 只预览清单弹窗（Dry-Run，零写入） */}
+      <AppModal
+        open={previewOpen}
+        onOpenChange={(open) => {
+          if (!open) setPreviewOpen(false);
+        }}
+        isDark={isDark}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4 p-5 text-xs">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${subtleCls} text-emerald-400`}
+              >
+                <Eye className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h3 className="text-[15px] font-semibold">
+                  清理只读预览（不删除或移动任何文件）
+                </h3>
+                <p className={`mt-1 leading-relaxed ${textMuted}`}>
+                  {previewMode === "selected"
+                    ? "以下为当前已勾选项的实时路径校验与预计释放空间；会话记录、插件配置与模型权重已锁定排除。"
+                    : "当前未勾选任何项，以下按「安全缓存」生成只读预演清单；会话记录、插件配置、模型权重及疑似残留默认不勾选。"}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {previewErr && (
+            <NoticeBanner tone="danger" isDark={isDark}>
+              预览校验失败：{previewErr}
+            </NoticeBanner>
+          )}
+
+          {previewLoading ? (
+            <div
+              className={`rounded-xl border p-6 text-center ${dividerCls} ${subtleCls} ${textMuted}`}
+            >
+              正在实时校验目标目录安全边界并统计预计释放空间...
+            </div>
+          ) : (
+            previewReport && (
+              <>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className={`rounded-lg px-3 py-2.5 ${subtleCls}`}>
+                    <div className={textMuted}>预计可释放空间</div>
+                    <div className="mt-1 text-base font-semibold tabular-nums text-emerald-400">
+                      {formatBytes(previewReport.estimated_free_bytes)}
+                    </div>
+                  </div>
+                  <div className={`rounded-lg px-3 py-2.5 ${subtleCls}`}>
+                    <div className={textMuted}>涉及精确目录 / 文件</div>
+                    <div className="mt-1 text-base font-semibold tabular-nums">
+                      {previewReport.total_paths} 目录 · {previewReport.total_files}{" "}
+                      文件
+                    </div>
+                  </div>
+                  <div className={`rounded-lg px-3 py-2.5 ${subtleCls}`}>
+                    <div className={textMuted}>默认跳过 / 锁定保护</div>
+                    <div className="mt-1 text-base font-semibold tabular-nums">
+                      {protectedAndExcludedItems.length} 项工作现场资产
+                    </div>
+                  </div>
+                </div>
+
+                {previewReport.items.length === 0 ? (
+                  <div
+                    className={`rounded-xl border p-5 text-center ${dividerCls} ${subtleCls} ${textMuted}`}
+                  >
+                    当前没有可清理的缓存目录（0 B 可释放）。
+                  </div>
+                ) : (
+                  <div
+                    className={`max-h-72 space-y-2.5 overflow-y-auto rounded-xl border p-3 ${dividerCls}`}
+                  >
+                    {previewReport.items.map((item) => {
+                      const rb = riskBadge(item.risk_level);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`rounded-lg border p-3 ${dividerCls} ${subtleCls}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`rounded px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
+                              >
+                                {rb.label}
+                              </span>
+                              <span className="text-[13px] font-semibold">
+                                {item.display_name}
+                              </span>
+                              {item.hardlink_deduped && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                                    isDark
+                                      ? "bg-white/[0.08] text-zinc-300"
+                                      : "bg-zinc-200 text-zinc-700"
+                                  }`}
+                                >
+                                  硬链接去重
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-semibold tabular-nums text-emerald-400">
+                              预计释放 {formatBytes(item.total_bytes)}（
+                              {item.total_files} 文件）
+                            </span>
+                          </div>
+
+                          <div className="mt-2 space-y-1.5">
+                            {item.paths.map((pe, idx) => (
+                              <div
+                                key={`${pe.path}-${idx}`}
+                                className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+                                  isDark
+                                    ? "border-white/[0.06] bg-[#15181E]"
+                                    : "border-zinc-200/80 bg-white"
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className="select-text truncate font-mono text-xs"
+                                    title={maskPath(pe.path, privacyMask)}
+                                  >
+                                    {maskPath(pe.path, privacyMask)}
+                                  </div>
+                                  {pe.blocked_reason && (
+                                    <div className="mt-0.5 text-[11px] text-amber-400">
+                                      {pe.blocked_reason}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <span
+                                    className={`tabular-nums ${textMuted}`}
+                                  >
+                                    {pe.blocked_reason
+                                      ? "已跳过"
+                                      : `${formatBytes(pe.size_bytes)} · ${pe.file_count} 文件`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void revealItemInDir(pe.path).catch((e) =>
+                                        setPreviewErr(
+                                          `打开目录失败：${String(e)}`,
+                                        ),
+                                      )
+                                    }
+                                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${ghostBtnCls}`}
+                                  >
+                                    查看
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {protectedAndExcludedItems.length > 0 && (
+                  <div
+                    className={`rounded-xl border p-3 ${dividerCls} ${subtleCls}`}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                      <span>
+                        已默认排除且不勾选（会话记录 / 插件配置 / 模型 / 未勾残留）
+                      </span>
+                    </div>
+                    <div className={`mt-2 flex flex-wrap gap-1.5 ${textSecondary}`}>
+                      {protectedAndExcludedItems.map((pi) => (
+                        <span
+                          key={pi.id}
+                          title={maskPath(pi.paths.join(" | "), privacyMask)}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] ${
+                            isDark
+                              ? "border-white/[0.08] bg-[#15181E]"
+                              : "border-zinc-200 bg-white"
+                          }`}
+                        >
+                          <Lock className="h-3 w-3 text-zinc-400" />
+                          <span>{pi.display_name}</span>
+                          <span className={`tabular-nums ${textMuted}`}>
+                            ({formatBytes(pi.size_bytes)})
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className={textMuted}>
+              真正清理前仍需二次确认，且仅移入系统回收站
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(false)}
+                className={`rounded-lg px-3 py-1.5 font-semibold ${ghostBtnCls}`}
+              >
+                关闭（仅预览）
+              </button>
+              {previewMode === "recommended_safe" &&
+                previewReport &&
+                previewReport.items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const safeIds = previewReport.items
+                        .filter(
+                          (i) =>
+                            i.risk_level === "SafeCache" && i.total_bytes > 0,
+                        )
+                        .map((i) => i.id);
+                      setSelectedIds(new Set(safeIds));
+                      setPreviewOpen(false);
+                    }}
+                    className={`rounded-lg px-3.5 py-1.5 font-semibold ${primaryBtnCls}`}
+                  >
+                    仅勾选这{" "}
+                    {
+                      previewReport.items.filter(
+                        (i) =>
+                          i.risk_level === "SafeCache" && i.total_bytes > 0,
+                      ).length
+                    }{" "}
+                    项安全缓存
+                  </button>
+                )}
+              {previewMode === "selected" &&
+                previewReport &&
+                previewReport.estimated_free_bytes > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewOpen(false);
+                      setConfirmOpen(true);
+                    }}
+                    className={`rounded-lg px-3.5 py-1.5 font-semibold ${primaryBtnCls}`}
+                  >
+                    前往确认移入回收站
+                  </button>
+                )}
+            </div>
+          </div>
+        </div>
+      </AppModal>
 
       {/* 清理二次确认弹窗（Radix Dialog） */}
       <AppModal

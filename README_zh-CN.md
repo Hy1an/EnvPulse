@@ -20,7 +20,7 @@
 
 ---
 
-EnvPulse 是面向多 AI Agent 本地开发工作站的轻量环境诊断与资产治理工具（安装包仅 ~3.6 MB）。Windows 桌面端（**Tauri v2 + React/TypeScript**）与只读无头 CLI（`envpulse`）共享同一套 Rust 核心和声明式 `rules/*.toml`。
+EnvPulse 是面向多 AI Agent 本地开发工作站的轻量环境诊断与资产治理工具。Windows 桌面端（**Tauri v2 + React/TypeScript**）与只读无头 CLI（`envpulse`）共享同一套 Rust 核心和声明式 `rules/*.toml`。
 
 > [!IMPORTANT]
 > **架构级安全承诺**：**零遥测** · **无 Key 只读探测** · **零永久删除**（仅移入系统回收站 / 本地 `quarantine/`）· **写前强制 Snapshot → SHA-256 TOCTOU 防覆盖 → 原子重命名 → Verify / 自动回滚**。详见 [SECURITY.md](SECURITY.md) 与 [AGENTS.md](AGENTS.md)。
@@ -39,7 +39,7 @@ EnvPulse 是面向多 AI Agent 本地开发工作站的轻量环境诊断与资�
 
 | 能力域 | 核心功能 | 安全护栏 |
 | :--- | :--- | :--- |
-| **安全清理与 PATH** | `uv`/`pnpm`/`npm`/`pip`/`Bun` 缓存与孤儿扫描（硬链接 `FileIndex`/`inode` 去重）；持久化 vs 真实 `PATH` 对比与用户级清理。 | 仅回收站 / 隔离区；强制保留 `REG_EXPAND_SZ` 与 `%VAR%`。 |
+| **安全清理与 PATH** | `uv`/`pnpm`/`npm`/`pip`/`Bun` 缓存与孤儿扫描（硬链接 `FileIndex`/`inode` 去重）；清理前支持零写入只读预览（逐路径阻断原因、预计释放空间）；持久化 vs 真实 `PATH` 对比与用户级清理。 | 仅回收站 / 隔离区；强制保留 `REG_EXPAND_SZ` 与 `%VAR%`。 |
 | **运行依赖就绪诊断** | 检查 Node.js `>=18`、pnpm、Python、uv/uvx、Git、Windows Git Bash、PowerShell 执行策略、全局 bin `PATH`、MCP 启动命令与 Agent 就绪度。 | 凭据仅查存在性不读明文；`RemoteSigned` 修复限于 `CurrentUser` 并留审计快照。 |
 | **MCP & Skills 同步** | 单源去重无损同步 Codex、OpenCode、Claude Code、Gemini CLI 配置（`toml_edit`/`jsonc-parser`）；共享 Skill 通过 NTFS Junction / Symlink 零拷贝分发与哈希漂移检测。 | CST 无损保留注释；写前 Diff + TOCTOU + 自动回滚。 |
 | **插件生态治理** | **DSH**（按 Profile 管理 `cordis.patch.yml`）、**Pi Extensions**、**OpenCode**、**Claude Code** 插件盘点、健康检查与无损启停。 | 硬拒绝 `cordis.yml` 与 `.credentials*`；委托 `dsh plugin` CLI 前先建快照。 |
@@ -51,12 +51,12 @@ EnvPulse 是面向多 AI Agent 本地开发工作站的轻量环境诊断与资�
 
 前往 [GitHub Releases (`v0.1.0`)](https://github.com/Hy1an/EnvPulse/releases/tag/v0.1.0) 下载，并对照 `SHA256SUMS.txt` 校验完整性：
 
-| 形态 | 产物文件名 | 体积 | 说明 |
-| :--- | :--- | :--- | :--- |
-| **Windows 安装版** | `EnvPulse_0.1.0_x64-setup.exe` | 3.58 MB | NSIS 当前用户级安装（免 UAC），中英双语向导 |
-| **Windows 绿色便携版** | `EnvPulse_0.1.0_windows_x64_portable.zip` | 4.58 MB | 解压即用，所有数据与日志落在 `./data/` |
-| **Windows 独立 CLI** | `envpulse_0.1.0_windows_x86_64.zip` | 2.61 MB | 独立只读 `envpulse.exe` 探针 |
-| **Linux 静态 CLI** | `envpulse_0.1.0_linux_x86_64.tar.gz` | 3.13 MB | `musl` 静态单文件，零运行时依赖 |
+| 形态 | 产物文件名 | 说明 |
+| :--- | :--- | :--- |
+| **Windows 安装版** | `EnvPulse_0.1.0_x64-setup.exe` | NSIS 当前用户级安装（免 UAC），中英双语向导 |
+| **Windows 绿色便携版** | `EnvPulse_0.1.0_windows_x64_portable.zip` | 解压即用，所有数据与日志落在 `./data/` |
+| **Windows 独立 CLI** | `envpulse_0.1.0_windows_x86_64.zip` | 独立只读 `envpulse.exe` 探针 |
+| **Linux 静态 CLI** | `envpulse_0.1.0_linux_x86_64.tar.gz` | `musl` 静态单文件，零运行时依赖 |
 
 - **标准模式**：Windows `%LOCALAPPDATA%\EnvPulseData` / Linux `~/.local/share/EnvPulseData`（回退 `~/.envpulse`）。
 - **绿色便携模式**：`EnvPulse.exe` 同级存在 `portable.flag` 或 `.portable` 时，配置、规则、快照、共享 Skills、日志与 WebView2 缓存全部重定向至 `./data/`。

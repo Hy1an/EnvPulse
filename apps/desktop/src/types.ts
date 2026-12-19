@@ -565,6 +565,31 @@ export interface CleanFailureItem {
   reason: string;
 }
 
+export interface CachePreviewPathEntry {
+  path: string;
+  size_bytes: number;
+  file_count: number;
+  blocked_reason: string | null;
+}
+
+export interface CachePreviewItem {
+  id: string;
+  display_name: string;
+  risk_level: CacheRiskLevel;
+  hardlink_deduped: boolean;
+  total_bytes: number;
+  total_files: number;
+  paths: CachePreviewPathEntry[];
+}
+
+export interface CacheCleanPreviewReport {
+  items: CachePreviewItem[];
+  skipped_items: CleanFailureItem[];
+  estimated_free_bytes: number;
+  total_files: number;
+  total_paths: number;
+}
+
 export interface CleanCacheReport {
   snapshot_id: string;
   cleaned_ids: string[];

@@ -39,7 +39,9 @@ use envpulse_core::probe::leak::{
 use envpulse_core::probe::readiness::{
     classify_runtime_status, parse_node_major, parse_powershell_execution_policy,
 };
-use envpulse_core::repair::executor::{clean_cache_items, terminate_process_checked};
+use envpulse_core::repair::executor::{
+    clean_cache_items, preview_cache_clean, terminate_process_checked,
+};
 use envpulse_core::repair::guard::{
     assert_fingerprints_unchanged, compute_text_fingerprint, SafeFixer,
 };
@@ -2175,4 +2177,90 @@ fn reg_path_shadowing_impact_and_webrtc_scan_sync() {
         fs::read_to_string(scans_dir.join("scan_20261219_000501.json")).unwrap();
     assert_eq!(latest_after_unbound, latest_before_unbound);
     assert_eq!(hist_after_unbound, hist_before_refresh);
+}
+
+#[test]
+fn reg_preview_cache_clean_is_read_only_and_blocks_protected_assets() {
+    let tmp = TempDir::new().unwrap();
+    let safe_dir = tmp.path().join("uv_cache");
+    let prot_dir = tmp.path().join("claude_projects");
+    fs::create_dir_all(&safe_dir).unwrap();
+    fs::create_dir_all(&prot_dir).unwrap();
+
+    let safe_file = safe_dir.join("pkg.whl");
+    let prot_file = prot_dir.join("session.jsonl");
+    fs::write(&safe_file, vec![b'a'; 128]).unwrap();
+    fs::write(&prot_file, vec![b'b'; 256]).unwrap();
+
+    let cache_rules = CachesRuleSet {
+        schema_version: "0.1".to_string(),
+        cache_target: vec![
+            CacheTargetRule {
+                id: "test_safe_cache".to_string(),
+                display_name: "测试安全缓存".to_string(),
+                owner_tool: "uv".to_string(),
+                risk_level: CacheRiskLevel::SafeCache,
+                hardlink_heavy: false,
+                description: "safe".to_string(),
+                paths: PlatformCachePaths {
+                    windows: Some(CacheDirsSpec {
+                        dirs: vec![safe_dir.display().to_string()],
+                    }),
+                    linux: Some(CacheDirsSpec {
+                        dirs: vec![safe_dir.display().to_string()],
+                    }),
+                },
+            },
+            CacheTargetRule {
+                id: "test_protected_sessions".to_string(),
+                display_name: "会话记录保护".to_string(),
+                owner_tool: "claude_code".to_string(),
+                risk_level: CacheRiskLevel::ProtectedAsset,
+                hardlink_heavy: false,
+                description: "protected".to_string(),
+                paths: PlatformCachePaths {
+                    windows: Some(CacheDirsSpec {
+                        dirs: vec![prot_dir.display().to_string()],
+                    }),
+                    linux: Some(CacheDirsSpec {
+                        dirs: vec![prot_dir.display().to_string()],
+                    }),
+                },
+            },
+        ],
+    };
+    let agent_rules = AgentsRuleSet {
+        schema_version: "0.1".to_string(),
+        agent: vec![],
+    };
+    let plat = current_platform();
+
+    let preview = preview_cache_clean(
+        &["test_safe_cache".to_string()],
+        &cache_rules,
+        &agent_rules,
+        plat.as_ref(),
+    )
+    .unwrap();
+    assert_eq!(preview.estimated_free_bytes, 128);
+    assert_eq!(preview.total_files, 1);
+    assert_eq!(preview.total_paths, 1);
+    assert_eq!(
+        preview.items[0].paths[0].path,
+        safe_dir.display().to_string()
+    );
+    assert!(preview.items[0].paths[0].blocked_reason.is_none());
+    // 只预览绝不能删除或移动磁盘文件
+    assert!(safe_file.exists());
+    assert!(prot_file.exists());
+
+    // 受保护会话/插件配置目录在预览阶段也必须被硬拦截
+    let blocked = preview_cache_clean(
+        &["test_protected_sessions".to_string()],
+        &cache_rules,
+        &agent_rules,
+        plat.as_ref(),
+    );
+    assert!(blocked.is_err());
+    assert!(prot_file.exists());
 }

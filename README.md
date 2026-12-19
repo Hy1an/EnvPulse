@@ -20,7 +20,7 @@
 
 ---
 
-EnvPulse is a lightweight (~3.6 MB installer) diagnostics and asset management console for multi-Agent AI development workstations. The Windows desktop app (**Tauri v2 + React/TypeScript**) and read-only headless CLI (`envpulse`) share a single Rust core and declarative `rules/*.toml`.
+EnvPulse is a lightweight diagnostics and asset management console for multi-Agent AI development workstations. The Windows desktop app (**Tauri v2 + React/TypeScript**) and read-only headless CLI (`envpulse`) share a single Rust core and declarative `rules/*.toml`.
 
 > [!IMPORTANT]
 > **Safety by design**: **Zero telemetry** · **Keyless read-only probing** · **Zero permanent deletion** (Recycle Bin / local `quarantine/` only) · **Mandatory pre-write Snapshot → SHA-256 TOCTOU → Atomic Rename → Verify / Auto Rollback**. See [SECURITY.md](SECURITY.md) and [AGENTS.md](AGENTS.md).
@@ -39,7 +39,7 @@ EnvPulse is a lightweight (~3.6 MB installer) diagnostics and asset management c
 
 | Domain | What It Does | Safety Guard |
 | :--- | :--- | :--- |
-| **Safe Cleanup & PATH** | Audits `uv`/`pnpm`/`npm`/`pip`/`Bun` caches & orphans with hardlink deduplication (`FileIndex` / `inode`); diffs persistent vs. live `PATH` and repairs user-level entries. | Recycle Bin / `quarantine/` only; preserves `REG_EXPAND_SZ` & `%VAR%`. |
+| **Safe Cleanup & PATH** | Audits `uv`/`pnpm`/`npm`/`pip`/`Bun` caches & orphans with hardlink deduplication (`FileIndex` / `inode`); read-only dry-run preview lists paths, blocked reasons and estimated reclaimable bytes before cleanup; diffs persistent vs. live `PATH` and repairs user-level entries. | Recycle Bin / `quarantine/` only; preserves `REG_EXPAND_SZ` & `%VAR%`. |
 | **Runtime Readiness** | Checks Node.js `>=18`, pnpm, Python, uv/uvx, Git, Windows Git Bash, PowerShell execution policy, global bin `PATH`, MCP launch commands, and per-Agent readiness. | Credential presence checks only; `RemoteSigned` fix scoped to `CurrentUser` with audit snapshot. |
 | **MCP & Skills Sync** | Single-source deduplicated MCP sync (`toml_edit`, `jsonc-parser`) across Codex, OpenCode, Claude Code, and Gemini CLI; shared Skill sync via NTFS Junction / Symlink with SHA-256 drift checks. | Lossless CST edits preserve comments; Diff preview + TOCTOU + rollback. |
 | **Plugin Governance** | Inventory, health checks, and lossless toggles for **DSH** (per-profile `cordis.patch.yml`), **Pi Extensions**, **OpenCode**, and **Claude Code**. | Hard-blocks `cordis.yml` and `.credentials*`; snapshots before `dsh plugin` CLI delegation. |
@@ -51,12 +51,12 @@ EnvPulse is a lightweight (~3.6 MB installer) diagnostics and asset management c
 
 Get packages from [GitHub Releases (`v0.1.0`)](https://github.com/Hy1an/EnvPulse/releases/tag/v0.1.0) and verify integrity against `SHA256SUMS.txt`:
 
-| Target | Artifact | Size | Notes |
-| :--- | :--- | :--- | :--- |
-| **Windows Installer** | `EnvPulse_0.1.0_x64-setup.exe` | 3.58 MB | NSIS current-user setup (no UAC prompt), EN / 中文 |
-| **Windows Portable** | `EnvPulse_0.1.0_windows_x64_portable.zip` | 4.58 MB | Unzip & run `EnvPulse.exe`; data stays in `./data/` |
-| **Windows CLI** | `envpulse_0.1.0_windows_x86_64.zip` | 2.61 MB | Standalone read-only `envpulse.exe` probe |
-| **Linux Static CLI** | `envpulse_0.1.0_linux_x86_64.tar.gz` | 3.13 MB | Static `musl` binary, zero runtime dependencies |
+| Target | Artifact | Notes |
+| :--- | :--- | :--- |
+| **Windows Installer** | `EnvPulse_0.1.0_x64-setup.exe` | NSIS current-user setup (no UAC prompt), EN / 中文 |
+| **Windows Portable** | `EnvPulse_0.1.0_windows_x64_portable.zip` | Unzip & run `EnvPulse.exe`; data stays in `./data/` |
+| **Windows CLI** | `envpulse_0.1.0_windows_x86_64.zip` | Standalone read-only `envpulse.exe` probe |
+| **Linux Static CLI** | `envpulse_0.1.0_linux_x86_64.tar.gz` | Static `musl` binary, zero runtime dependencies |
 
 - **Standard mode**: `%LOCALAPPDATA%\EnvPulseData` (Windows) / `~/.local/share/EnvPulseData` (Linux, fallback `~/.envpulse`).
 - **Portable mode**: When `portable.flag` or `.portable` sits beside `EnvPulse.exe`, configs, rules, snapshots, shared skills, logs, and WebView2 cache all redirect to `./data/`.

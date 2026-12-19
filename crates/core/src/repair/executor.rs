@@ -29,6 +29,34 @@ pub struct CleanCacheReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachePreviewPathEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachePreviewItem {
+    pub id: String,
+    pub display_name: String,
+    pub risk_level: CacheRiskLevel,
+    pub hardlink_deduped: bool,
+    pub total_bytes: u64,
+    pub total_files: u64,
+    pub paths: Vec<CachePreviewPathEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheCleanPreviewReport {
+    pub items: Vec<CachePreviewItem>,
+    pub skipped_items: Vec<CleanFailureItem>,
+    pub estimated_free_bytes: u64,
+    pub total_files: u64,
+    pub total_paths: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerminateProcessReport {
     pub terminated_pids: Vec<u32>,
     pub message: String,
@@ -64,18 +92,109 @@ fn is_protected_process_name(name: &str) -> bool {
     PROTECTED_PROCESS_NAMES.iter().any(|p| lower == *p)
 }
 
-/// 按缓存规则 ID 安全移入回收站/隔离区：
-/// 1. 后端强制二次校验风险等级，拒绝任何 ProtectedAsset / Restricted
-/// 2. 孤儿 ID 强制通过实时扫盘确认为 OrphanResidue 且限定 config_dir，保护 agent data_dirs
-/// 3. 优先整目录移入回收站；若整目录因局部占用失败，则按顶层子项批量调用安全移入并跳过占用文件
-/// 4. 写入「操作审计记录」留痕
-pub fn clean_cache_items(
+struct ResolvedCacheTarget {
+    id: String,
+    display_name: String,
+    risk: CacheRiskLevel,
+    hardlink_heavy: bool,
+    dirs: Vec<PathBuf>,
+}
+
+struct ProtectionNorms {
+    protected_norms: Vec<String>,
+    agent_data_norms: Vec<String>,
+    all_agent_owned_norms: Vec<String>,
+}
+
+impl ProtectionNorms {
+    fn from_rules(cache_rules: &CachesRuleSet, agent_rules: &AgentsRuleSet) -> Self {
+        let protected_norms = cache_rules
+            .cache_target
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.risk_level,
+                    CacheRiskLevel::ProtectedAsset | CacheRiskLevel::Restricted
+                )
+            })
+            .flat_map(|t| {
+                t.current_dirs()
+                    .iter()
+                    .map(|d| norm_path_str(&expand_path_vars(d)))
+            })
+            .collect();
+
+        let agent_data_norms = agent_rules
+            .agent
+            .iter()
+            .flat_map(|ag| ag.effective_data_dirs())
+            .map(|d| norm_path_str(&d))
+            .collect();
+
+        let all_agent_owned_norms = agent_rules
+            .agent
+            .iter()
+            .flat_map(|ag| ag.declared_owned_paths())
+            .map(|d| norm_path_str(&d))
+            .collect();
+
+        Self {
+            protected_norms,
+            agent_data_norms,
+            all_agent_owned_norms,
+        }
+    }
+
+    fn check_dir_block_reason(
+        &self,
+        dir: &std::path::Path,
+        risk: CacheRiskLevel,
+    ) -> Option<String> {
+        let dir_norm = norm_path_str(dir);
+        let canonical_norm = fs::canonicalize(dir)
+            .ok()
+            .map(|c| norm_path_str(&c))
+            .unwrap_or_else(|| dir_norm.clone());
+
+        let overlaps_protected = self.protected_norms.iter().any(|prot| {
+            path_is_same_or_under_norm(&dir_norm, prot)
+                || path_is_same_or_under_norm(prot, &dir_norm)
+                || path_is_same_or_under_norm(&canonical_norm, prot)
+                || path_is_same_or_under_norm(prot, &canonical_norm)
+        });
+        if overlaps_protected {
+            return Some("路径与受保护资产目录重叠，已安全跳过".to_string());
+        }
+
+        let overlaps_agent_data = self.agent_data_norms.iter().any(|dnorm| {
+            dir_norm == *dnorm
+                || canonical_norm == *dnorm
+                || path_is_same_or_under_norm(dnorm, &dir_norm)
+                || path_is_same_or_under_norm(dnorm, &canonical_norm)
+                || (risk != CacheRiskLevel::SafeCache
+                    && (path_is_same_or_under_norm(&dir_norm, dnorm)
+                        || path_is_same_or_under_norm(&canonical_norm, dnorm)))
+        });
+        let encloses_agent_owned = self.all_agent_owned_norms.iter().any(|owned| {
+            dir_norm == *owned
+                || canonical_norm == *owned
+                || path_is_same_or_under_norm(owned, &dir_norm)
+                || path_is_same_or_under_norm(owned, &canonical_norm)
+        });
+        if overlaps_agent_data || encloses_agent_owned {
+            return Some("路径包含工具受保护数据或配置目录，已安全跳过".to_string());
+        }
+        None
+    }
+}
+
+fn resolve_cache_targets(
     ids: &[String],
     cache_rules: &CachesRuleSet,
     agent_rules: &AgentsRuleSet,
     platform: &dyn PlatformAdapter,
-) -> Result<CleanCacheReport> {
-    let mut resolved_targets: Vec<(String, CacheRiskLevel, bool, Vec<PathBuf>)> = Vec::new();
+) -> Result<(Vec<ResolvedCacheTarget>, Vec<CleanFailureItem>)> {
+    let mut resolved_targets: Vec<ResolvedCacheTarget> = Vec::new();
     let mut failed_items: Vec<CleanFailureItem> = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut seen_dir_norms = HashSet::new();
@@ -102,7 +221,13 @@ pub fn clean_cache_items(
                     }
                 }
             }
-            resolved_targets.push((id.clone(), rule.risk_level, rule.hardlink_heavy, dirs));
+            resolved_targets.push(ResolvedCacheTarget {
+                id: id.clone(),
+                display_name: rule.display_name.clone(),
+                risk: rule.risk_level,
+                hardlink_heavy: rule.hardlink_heavy,
+                dirs,
+            });
             continue;
         }
 
@@ -139,12 +264,13 @@ pub fn clean_cache_items(
                         if seen_dir_norms.insert(norm) {
                             dirs.push(p);
                         }
-                        resolved_targets.push((
-                            id.clone(),
-                            CacheRiskLevel::OrphanResidue,
-                            false,
+                        resolved_targets.push(ResolvedCacheTarget {
+                            id: id.clone(),
+                            display_name: format!("{} 疑似卸载残留目录", agent.display_name),
+                            risk: CacheRiskLevel::OrphanResidue,
+                            hardlink_heavy: false,
                             dirs,
-                        ));
+                        });
                         continue;
                     }
                 }
@@ -157,82 +283,106 @@ pub fn clean_cache_items(
         });
     }
 
-    let protected_norms: Vec<String> = cache_rules
-        .cache_target
-        .iter()
-        .filter(|t| {
-            matches!(
-                t.risk_level,
-                CacheRiskLevel::ProtectedAsset | CacheRiskLevel::Restricted
-            )
-        })
-        .flat_map(|t| {
-            t.current_dirs()
-                .iter()
-                .map(|d| norm_path_str(&expand_path_vars(d)))
-        })
-        .collect();
+    Ok((resolved_targets, failed_items))
+}
 
-    let agent_data_norms: Vec<String> = agent_rules
-        .agent
-        .iter()
-        .flat_map(|ag| ag.effective_data_dirs())
-        .map(|d| norm_path_str(&d))
-        .collect();
+/// 只读预览缓存清理清单（Dry-Run）：
+/// 严格执行与 `clean_cache_items` 相同的安全保护校验，列出准确目录路径与预计释放空间，绝不写入或删除任何文件。
+pub fn preview_cache_clean(
+    ids: &[String],
+    cache_rules: &CachesRuleSet,
+    agent_rules: &AgentsRuleSet,
+    platform: &dyn PlatformAdapter,
+) -> Result<CacheCleanPreviewReport> {
+    let (resolved_targets, skipped_items) =
+        resolve_cache_targets(ids, cache_rules, agent_rules, platform)?;
+    let norms = ProtectionNorms::from_rules(cache_rules, agent_rules);
 
-    let all_agent_owned_norms: Vec<String> = agent_rules
-        .agent
-        .iter()
-        .flat_map(|ag| ag.declared_owned_paths())
-        .map(|d| norm_path_str(&d))
-        .collect();
+    let mut items = Vec::new();
+    let mut estimated_free_bytes = 0u64;
+    let mut total_files = 0u64;
+    let mut total_paths = 0usize;
+
+    for target in resolved_targets {
+        let mut path_entries = Vec::new();
+        let mut item_bytes = 0u64;
+        let mut item_files = 0u64;
+
+        for dir in target.dirs {
+            if let Some(reason) = norms.check_dir_block_reason(&dir, target.risk) {
+                path_entries.push(CachePreviewPathEntry {
+                    path: dir.display().to_string(),
+                    size_bytes: 0,
+                    file_count: 0,
+                    blocked_reason: Some(reason),
+                });
+                continue;
+            }
+            let (bytes, files) =
+                measure_dirs_bytes(std::slice::from_ref(&dir), target.hardlink_heavy, platform);
+            item_bytes = item_bytes.saturating_add(bytes);
+            item_files = item_files.saturating_add(files);
+            total_paths += 1;
+            path_entries.push(CachePreviewPathEntry {
+                path: dir.display().to_string(),
+                size_bytes: bytes,
+                file_count: files,
+                blocked_reason: None,
+            });
+        }
+
+        estimated_free_bytes = estimated_free_bytes.saturating_add(item_bytes);
+        total_files = total_files.saturating_add(item_files);
+        items.push(CachePreviewItem {
+            id: target.id,
+            display_name: target.display_name,
+            risk_level: target.risk,
+            hardlink_deduped: target.hardlink_heavy,
+            total_bytes: item_bytes,
+            total_files: item_files,
+            paths: path_entries,
+        });
+    }
+
+    Ok(CacheCleanPreviewReport {
+        items,
+        skipped_items,
+        estimated_free_bytes,
+        total_files,
+        total_paths,
+    })
+}
+
+/// 按缓存规则 ID 安全移入回收站/隔离区：
+/// 1. 后端强制二次校验风险等级，拒绝任何 ProtectedAsset / Restricted
+/// 2. 孤儿 ID 强制通过实时扫盘确认为 OrphanResidue 且限定 config_dir，保护 agent data_dirs
+/// 3. 优先整目录移入回收站；若整目录因局部占用失败，则按顶层子项批量调用安全移入并跳过占用文件
+/// 4. 写入「操作审计记录」留痕
+pub fn clean_cache_items(
+    ids: &[String],
+    cache_rules: &CachesRuleSet,
+    agent_rules: &AgentsRuleSet,
+    platform: &dyn PlatformAdapter,
+) -> Result<CleanCacheReport> {
+    let (resolved_targets, mut failed_items) =
+        resolve_cache_targets(ids, cache_rules, agent_rules, platform)?;
+    let norms = ProtectionNorms::from_rules(cache_rules, agent_rules);
 
     let mut freed_bytes = 0u64;
     let mut cleaned_ids = Vec::new();
     let mut moved_paths_log = Vec::new();
     let mut fps: Vec<TargetFingerprint> = Vec::new();
 
-    for (id, risk, hardlink_heavy, dirs) in resolved_targets {
+    for target in resolved_targets {
+        let id = target.id;
+        let risk = target.risk;
+        let hardlink_heavy = target.hardlink_heavy;
         let mut id_moved_any = false;
-        for dir in dirs {
-            let dir_norm = norm_path_str(&dir);
-            let canonical_norm = fs::canonicalize(&dir)
-                .ok()
-                .map(|c| norm_path_str(&c))
-                .unwrap_or_else(|| dir_norm.clone());
-            let overlaps_protected = protected_norms.iter().any(|prot| {
-                path_is_same_or_under_norm(&dir_norm, prot)
-                    || path_is_same_or_under_norm(prot, &dir_norm)
-                    || path_is_same_or_under_norm(&canonical_norm, prot)
-                    || path_is_same_or_under_norm(prot, &canonical_norm)
-            });
-            if overlaps_protected {
+        for dir in target.dirs {
+            if let Some(reason) = norms.check_dir_block_reason(&dir, risk) {
                 failed_items.push(CleanFailureItem {
                     path: dir.display().to_string(),
-                    reason: "路径与受保护资产目录重叠，已安全跳过".to_string(),
-                });
-                continue;
-            }
-
-            let overlaps_agent_data = agent_data_norms.iter().any(|dnorm| {
-                dir_norm == *dnorm
-                    || canonical_norm == *dnorm
-                    || path_is_same_or_under_norm(dnorm, &dir_norm)
-                    || path_is_same_or_under_norm(dnorm, &canonical_norm)
-                    || (risk != CacheRiskLevel::SafeCache
-                        && (path_is_same_or_under_norm(&dir_norm, dnorm)
-                            || path_is_same_or_under_norm(&canonical_norm, dnorm)))
-            });
-            let encloses_agent_owned = all_agent_owned_norms.iter().any(|owned| {
-                dir_norm == *owned
-                    || canonical_norm == *owned
-                    || path_is_same_or_under_norm(owned, &dir_norm)
-                    || path_is_same_or_under_norm(owned, &canonical_norm)
-            });
-            if overlaps_agent_data || encloses_agent_owned {
-                failed_items.push(CleanFailureItem {
-                    path: dir.display().to_string(),
-                    reason: "路径包含工具受保护数据或配置目录，已安全跳过".to_string(),
+                    reason,
                 });
                 continue;
             }
