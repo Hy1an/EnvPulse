@@ -57,10 +57,10 @@ export function DiffPreviewModal({
               <ShieldCheck className="h-4.5 w-4.5 text-emerald-400" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold">变更 Diff 预览与快照保护</h3>
+              <h3 className="text-[15px] font-semibold">变更 Diff 预览与快照保护</h3>
               <p className={`mt-0.5 text-xs ${textSecondary}`}>{plan.summary}</p>
               {plan.impact && (
-                <p className={`mt-1 text-[11px] ${textMuted}`}>
+                <p className={`mt-1 text-xs ${textMuted}`}>
                   影响说明：{plan.impact}
                 </p>
               )}
@@ -96,17 +96,17 @@ export function DiffPreviewModal({
                     </span>
                     {d.value_kind_hint && (
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        className={`rounded px-1.5 py-0.5 font-mono text-[12px] font-semibold ${
                           isDark
-                            ? "bg-sky-400/15 text-sky-300"
-                            : "bg-sky-50 text-sky-700"
+                            ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
+                            : "bg-[#3A62C4]/10 text-[#2E50A6]"
                         }`}
                       >
                         {d.value_kind_hint}
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 font-mono text-[11px] font-semibold tabular-nums">
+                  <div className="flex items-center gap-2 font-mono text-xs font-semibold tabular-nums">
                     {addedCount > 0 && (
                       <span className="text-emerald-400">+{addedCount}</span>
                     )}
@@ -117,7 +117,7 @@ export function DiffPreviewModal({
                 </div>
 
                 <div
-                  className={`max-h-72 overflow-y-auto rounded-lg border font-mono text-[11px] ${
+                  className={`max-h-72 overflow-y-auto rounded-lg border font-mono text-xs ${
                     isDark
                       ? "border-white/[0.06] bg-[#09090B]"
                       : "border-zinc-200/70 bg-zinc-50"

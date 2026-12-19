@@ -125,8 +125,13 @@ pub fn generate_markdown_report(report: &FullScanReport, user_error_log: Option<
     let lr = &snap.network.leak_report;
     let _ = writeln!(out, "\n**三重防泄露体检**：");
     let ipv6_txt = match &lr.ipv6 {
-        Ipv6LeakStatus::Ipv6Disabled => "IPv6 未启用/不可达（安全）".to_string(),
-        Ipv6LeakStatus::Safe { country_code, .. } => format!("IPv6 安全 ({:?})", country_code),
+        Ipv6LeakStatus::Ipv6Disabled => "IPv6 未启用/不可达".to_string(),
+        Ipv6LeakStatus::Safe {
+            direct_ipv6: Some(_),
+            country_code: Some(code),
+            ..
+        } if !crate::probe::leak::is_unknown_country(code) => format!("IPv6 未发现泄露 ({code})"),
+        Ipv6LeakStatus::Safe { .. } => "IPv6 未确认".to_string(),
         Ipv6LeakStatus::Ipv6Leak {
             direct_ipv6,
             direct_country,
@@ -138,23 +143,39 @@ pub fn generate_markdown_report(report: &FullScanReport, user_error_log: Option<
                 direct_country
             )
         }
+        Ipv6LeakStatus::CheckFailed { reason } => format!("IPv6 探测失败/未知 ({reason})"),
         Ipv6LeakStatus::Offline => "离线未检测".to_string(),
     };
     let dns_txt = match &lr.dns {
         DnsLeakStatus::FakeIpTakenOver { resolved_ip } => {
-            format!("Fake-IP 已接管 ({resolved_ip}，无本地 DNS 泄露)")
+            format!("Fake-IP 已接管本次解析 ({resolved_ip})")
         }
         DnsLeakStatus::Safe {
             dns_exit_ip,
             country_code,
-        } => format!(
-            "DNS 安全 ({} / {:?})",
-            dns_exit_ip
-                .as_deref()
-                .map(redact_public_ip)
-                .unwrap_or_default(),
-            country_code
-        ),
+        } => {
+            let has_ip = dns_exit_ip.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let known_cc = country_code.as_deref().filter(|c| {
+                let norm = c.trim().to_ascii_uppercase();
+                !norm.is_empty() && !matches!(norm.as_str(), "UNKNOWN" | "ZZ" | "XX" | "N/A")
+            });
+            if has_ip && known_cc.is_some() {
+                format!(
+                    "DNS 未发现泄露 ({} / {})",
+                    redact_public_ip(dns_exit_ip.as_deref().unwrap_or_default()),
+                    known_cc.unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "DNS 未确认 ({} / {})",
+                    dns_exit_ip
+                        .as_deref()
+                        .map(redact_public_ip)
+                        .unwrap_or_else(|| "无出口IP".to_string()),
+                    country_code.as_deref().unwrap_or("未知地区")
+                )
+            }
+        }
         DnsLeakStatus::DnsLeak {
             dns_exit_ip,
             dns_country,
@@ -168,8 +189,14 @@ pub fn generate_markdown_report(report: &FullScanReport, user_error_log: Option<
         DnsLeakStatus::Offline => "离线未检测".to_string(),
     };
     let webrtc_txt = match &lr.webrtc {
+        WebRtcLeakStatus::CheckFailed { reason } => {
+            format!("WebRTC 未确认：{}", reason.description())
+        }
+        WebRtcLeakStatus::Safe { srflx_ips } if srflx_ips.is_empty() => {
+            "WebRTC 未获取反射地址/未知 (srflx=0 项)".to_string()
+        }
         WebRtcLeakStatus::Safe { srflx_ips } => {
-            format!("WebRTC 安全 (srflx={} 项)", srflx_ips.len())
+            format!("WebRTC 未发现泄露 (srflx={} 项)", srflx_ips.len())
         }
         WebRtcLeakStatus::WebRtcUdpLeak {
             exposed_ip,

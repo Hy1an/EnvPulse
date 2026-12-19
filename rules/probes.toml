@@ -1,8 +1,8 @@
 schema_version = "0.1"
 
 [local_proxy]
-# 常见本地代理监听端口（涵盖 Clash / Mihomo / FlClash / v2rayN / sing-box / v2rayA）
-common_ports = [7897, 7890, 7891, 10808, 10809, 1080, 2080, 20171]
+# 常见本地代理监听端口（涵盖 Clash / Mihomo / FlClash / v2rayN / Hiddify / sing-box / v2rayA）
+common_ports = [7897, 7890, 7891, 7893, 10808, 10809, 10801, 10810, 1080, 2080, 2334, 12334, 20171]
 required_no_proxy = ["localhost", "127.0.0.1", "::1"]
 
 # 分层超时预算（本地回环探活 35ms；外网全并发受全局预算约束）
@@ -10,22 +10,28 @@ local_port_timeout_ms = 35
 probe_timeout_ms = 1800
 total_network_budget_ms = 2500
 
-# 虚拟网卡 / TUN 接管识别关键词（外置声明，零硬编码）
+# 虚拟网卡 / TUN 接管识别关键词（外置声明，零硬编码；避免短词 tun / meta 误命中系统常规网卡）
 tun_interface_keywords = [
     "utun",
     "wintun",
+    "meta tunnel",
     "clash",
     "flclash",
     "mihomo",
-    "meta",
     "sing-box",
     "singbox",
+    "hiddify",
+    "v2ray",
+    "xray",
     "nekoray",
     "nekobox",
-    "tun",
+    "tun2socks",
     "wireguard",
     "tailscale",
     "surge",
+    "cloudflare warp",
+    "mullvad",
+    "amnezia",
 ]
 
 # ==================== 1. 当前出口 IP 质量体检（多源 JSON 兜底 + 外链复核） ====================
@@ -57,32 +63,53 @@ parser = "ipwho_is"
 priority = 3
 
 [[egress_ip.providers]]
+id = "cloudflare_trace"
+name = "Cloudflare Trace"
+url = "https://1.1.1.1/cdn-cgi/trace"
+parser = "cf_trace"
+priority = 4
+
+[[egress_ip.providers]]
+id = "ipify"
+name = "api.ipify.org"
+url = "https://api.ipify.org?format=json"
+parser = "ipify"
+priority = 5
+
+[[egress_ip.providers]]
 id = "ip_sb"
 name = "api.ip.sb"
 url = "https://api.ip.sb/geoip"
 parser = "generic"
-priority = 4
+priority = 6
 
 [[egress_ip.providers]]
 id = "ipinfo_io"
 name = "ipinfo.io"
 url = "https://ipinfo.io/json"
 parser = "ipinfo_io"
-priority = 5
+priority = 7
 
 [[egress_ip.providers]]
 id = "ipapi_co"
 name = "ipapi.co"
 url = "https://ipapi.co/json/"
 parser = "generic"
-priority = 6
+priority = 8
 
 [[egress_ip.providers]]
 id = "ifconfig_co"
 name = "ifconfig.co"
 url = "https://ifconfig.co/json"
 parser = "generic"
-priority = 7
+priority = 9
+
+[[egress_ip.providers]]
+id = "myip_com"
+name = "api.myip.com"
+url = "https://api.myip.com"
+parser = "generic"
+priority = 10
 
 # 严禁硬爬网页：以下仅用于出口 IP 卡片旁的“浏览器打开深度复核”快捷外链
 [[egress_ip.external_lookup_links]]

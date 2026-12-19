@@ -393,12 +393,14 @@ config_dir_env_vars = ["DSH_HOME"]
 
 [agent.paths.windows]
 config_dir = '%USERPROFILE%\.dsh'
+skills_dir = '%USERPROFILE%\.dsh\skills'
 cache_dirs = ['%USERPROFILE%\.dsh\cache', '%USERPROFILE%\.dsh\logs']
 data_dirs = ['%USERPROFILE%\.dsh\sessions', '%USERPROFILE%\.dsh\storages', '%USERPROFILE%\.dsh\rewind-snapshots', '%USERPROFILE%\.dsh\profiles']
 bin_dirs = ['%LOCALAPPDATA%\Programs\DeepSeek Harness']
 
 [agent.paths.linux]
 config_dir = "~/.dsh"
+skills_dir = "~/.dsh/skills"
 cache_dirs = ["~/.dsh/cache", "~/.dsh/logs"]
 data_dirs = ["~/.dsh/sessions", "~/.dsh/storages", "~/.dsh/rewind-snapshots", "~/.dsh/profiles"]
 

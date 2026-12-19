@@ -1,6 +1,7 @@
 use crate::model::{
-    enrich_finding, Confidence, Evidence, FileDiff, Finding, FixPlan, FullScanReport, Severity,
-    TargetFingerprint, WebRtcLeakStatus,
+    enrich_finding, Confidence, Evidence, ExternalLookupLink, FileDiff, Finding, FixPlan,
+    FullScanReport, IssueTier, NetworkHealthReport, ReadinessReport, Severity, TargetFingerprint,
+    WebRtcLeakStatus,
 };
 use crate::platform::{current_platform, PathScope, PlatformAdapter};
 use crate::repair::guard::{compute_file_fingerprint, compute_text_fingerprint, SnapshotReceipt};
@@ -136,11 +137,33 @@ pub fn update_latest_scan_only(report: &FullScanReport) -> Result<()> {
     Ok(())
 }
 
+pub fn current_host_fingerprint() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+    let home = dirs::home_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(b"|");
+    hasher.update(host.trim().to_ascii_lowercase().as_bytes());
+    hasher.update(b"|");
+    hasher.update(home.trim().to_ascii_lowercase().as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
 pub fn load_latest_scan() -> Option<FullScanReport> {
     let _guard = LATEST_SCAN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = app_data_dir().join("scans").join("latest.json");
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    let report: FullScanReport = serde_json::from_str(&raw).ok()?;
+    // 防止便携包误带 ./data/ 到另一台电脑后展示上一台机器的缓存扫描结果
+    let cur_fp = current_host_fingerprint();
+    if report.snapshot.host_fingerprint.as_deref() != Some(cur_fp.as_str()) {
+        return None;
+    }
+    Some(report)
 }
 
 pub fn build_webrtc_leak_finding(status: &WebRtcLeakStatus) -> Option<Finding> {
@@ -172,10 +195,231 @@ pub fn build_webrtc_leak_finding(status: &WebRtcLeakStatus) -> Option<Finding> {
     Some(f)
 }
 
-pub fn patch_latest_scan_webrtc(status: &WebRtcLeakStatus) -> Result<Option<Finding>> {
-    let finding = build_webrtc_leak_finding(status);
+#[derive(Debug, Clone)]
+pub struct WebRtcPatchBinding {
+    pub expected_scan_id: String,
+    pub expected_refresh_id: Option<String>,
+    pub expected_host_fingerprint: String,
+    pub patch_history: bool,
+}
+
+fn sort_findings_in_place(findings: &mut [Finding]) {
+    findings.sort_by_key(|f| {
+        let tier_rank = match f.issue_tier {
+            IssueTier::ActionRequired => 0,
+            IssueTier::Optional => 1,
+        };
+        let sev_rank = match f.severity {
+            Severity::Blocker => 0,
+            Severity::Warning => 1,
+            Severity::Info => 2,
+        };
+        (tier_rank, sev_rank)
+    });
+}
+
+fn apply_webrtc_patch_to_report(
+    report: &mut FullScanReport,
+    status: &WebRtcLeakStatus,
+    finding: &Option<Finding>,
+) {
+    report.snapshot.network.leak_report.webrtc = status.clone();
+    let mut next_findings: Vec<Finding> = report
+        .snapshot
+        .findings
+        .drain(..)
+        .filter(|f| f.rule_code != "NET_WEBRTC_LEAK")
+        .collect();
+    if let Some(ref f) = finding {
+        next_findings.insert(0, f.clone());
+    }
+    sort_findings_in_place(&mut next_findings);
+    report.snapshot.findings = next_findings;
+}
+
+/// 生成网络刷新唯一标识（复用 core 的 uuid 依赖，避免在桌面壳新增依赖）
+pub fn new_refresh_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// 单独网络刷新合并参数对象
+pub struct NetworkRefreshMerge<'a> {
+    pub expected_scan_id: &'a str,
+    pub expected_host_fp: &'a str,
+    pub refresh_id: &'a str,
+    pub network: &'a NetworkHealthReport,
+    pub egress_lookup_links: &'a [ExternalLookupLink],
+    pub net_findings: &'a [Finding],
+    pub readiness_report: Option<&'a ReadinessReport>,
+    pub readiness_findings: Option<&'a [Finding]>,
+    pub offline_mode: bool,
+}
+
+/// 在 `LATEST_SCAN_LOCK` 保护下，将一次单独网络刷新的结果合并回 `latest.json`：
+/// 仅当磁盘上的 `latest.json` 与发起刷新时的 `scan_id` 和当前主机指纹完全一致时才落盘，
+/// 防止晚返回的网络刷新覆盖新的全盘扫描或跨主机缓存；且绝不修改任何历史 `scan_*.json`。
+pub fn merge_network_refresh_into_latest(merge: &NetworkRefreshMerge<'_>) -> Result<bool> {
     let _guard = LATEST_SCAN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let latest_path = app_data_dir().join("scans").join("latest.json");
+    let scans_dir = app_data_dir().join("scans");
+    merge_network_refresh_into_latest_in(&scans_dir, merge)
+}
+
+pub fn merge_network_refresh_into_latest_in(
+    scans_dir: &Path,
+    merge: &NetworkRefreshMerge<'_>,
+) -> Result<bool> {
+    if merge.offline_mode {
+        return Ok(false);
+    }
+    let latest_path = scans_dir.join("latest.json");
+    let Ok(raw) = fs::read_to_string(&latest_path) else {
+        return Ok(false);
+    };
+    let Ok(mut cached) = serde_json::from_str::<FullScanReport>(&raw) else {
+        return Ok(false);
+    };
+    if cached.snapshot.host_fingerprint.as_deref() != Some(merge.expected_host_fp) {
+        return Ok(false);
+    }
+    if cached.snapshot.scan_id != merge.expected_scan_id {
+        return Ok(false);
+    }
+    cached.offline_mode = false;
+    cached.egress_lookup_links = merge.egress_lookup_links.to_vec();
+    cached.snapshot.network = merge.network.clone();
+    cached.snapshot.network_refresh_id = Some(merge.refresh_id.to_string());
+    if let Some(rep) = merge.readiness_report {
+        cached.readiness_report = rep.clone();
+    }
+    let non_net: Vec<Finding> = cached
+        .snapshot
+        .findings
+        .into_iter()
+        .filter(|f| {
+            !f.rule_code.starts_with("NET_")
+                && (merge.readiness_findings.is_none() || !f.rule_code.starts_with("READINESS_"))
+        })
+        .collect();
+    let mut merged = merge.net_findings.to_vec();
+    if let Some(rf) = merge.readiness_findings {
+        merged.extend(rf.iter().cloned());
+    }
+    merged.extend(non_net);
+    sort_findings_in_place(&mut merged);
+    cached.snapshot.findings = merged;
+    let json = serde_json::to_string_pretty(&cached)?;
+    atomic_write_bytes(&latest_path, json.as_bytes())?;
+    Ok(true)
+}
+
+pub fn patch_latest_scan_webrtc_bound(
+    status: &WebRtcLeakStatus,
+    binding: &WebRtcPatchBinding,
+) -> Result<(Option<Finding>, bool)> {
+    let _guard = LATEST_SCAN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let scans_dir = app_data_dir().join("scans");
+    patch_latest_scan_webrtc_bound_in(&scans_dir, status, binding)
+}
+
+/// 将异步 WebRTC 结果绑定回发起它的扫描或网络刷新：
+/// - 必须匹配主机指纹、`scan_id` 与 `network_refresh_id`，防止旧请求覆盖新扫描或跨主机误写；
+/// - 仅当 `patch_history == true` 且非单独网络刷新（`expected_refresh_id.is_none()`）时，
+///   才原地读取并仅修补对应历史归档中的 `webrtc` 与 `NET_WEBRTC_LEAK` 字段，严禁用 `latest.json` 整份覆盖历史。
+pub fn patch_latest_scan_webrtc_bound_in(
+    scans_dir: &Path,
+    status: &WebRtcLeakStatus,
+    binding: &WebRtcPatchBinding,
+) -> Result<(Option<Finding>, bool)> {
+    let finding = build_webrtc_leak_finding(status);
+    let latest_path = scans_dir.join("latest.json");
+    let Ok(raw) = fs::read_to_string(&latest_path) else {
+        return Ok((finding, false));
+    };
+    let Ok(mut cached) = serde_json::from_str::<FullScanReport>(&raw) else {
+        return Ok((finding, false));
+    };
+    if cached.snapshot.host_fingerprint.as_deref()
+        != Some(binding.expected_host_fingerprint.as_str())
+    {
+        return Ok((finding, false));
+    }
+    if cached.snapshot.scan_id != binding.expected_scan_id {
+        return Ok((finding, false));
+    }
+    if cached.snapshot.network_refresh_id.as_deref() != binding.expected_refresh_id.as_deref() {
+        return Ok((finding, false));
+    }
+    if cached.offline_mode && !matches!(status, WebRtcLeakStatus::Offline) {
+        return Ok((finding, false));
+    }
+
+    apply_webrtc_patch_to_report(&mut cached, status, &finding);
+    let latest_json = serde_json::to_string_pretty(&cached)?;
+    atomic_write_bytes(&latest_path, latest_json.as_bytes())?;
+
+    // 仅本次全扫（无 network_refresh_id）允许原地补丁对应历史归档的 WebRTC 字段，绝不整份覆盖
+    if binding.patch_history
+        && binding.expected_refresh_id.is_none()
+        && cached.snapshot.network_refresh_id.is_none()
+    {
+        if let Ok(entries) = fs::read_dir(scans_dir) {
+            let mut hist_files: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|ent| ent.path()))
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("scan_") && n.ends_with(".json"))
+                })
+                .collect();
+            hist_files.sort();
+            for hist_path in hist_files.into_iter().rev() {
+                let Ok(h_raw) = fs::read_to_string(&hist_path) else {
+                    continue;
+                };
+                let Ok(mut h_report) = serde_json::from_str::<FullScanReport>(&h_raw) else {
+                    continue;
+                };
+                if h_report.snapshot.host_fingerprint.as_deref()
+                    != Some(binding.expected_host_fingerprint.as_str())
+                {
+                    continue;
+                }
+                if h_report.snapshot.scan_id != binding.expected_scan_id {
+                    continue;
+                }
+                if h_report.snapshot.scanned_at_epoch_ms != cached.snapshot.scanned_at_epoch_ms {
+                    continue;
+                }
+                if h_report.snapshot.network_refresh_id.is_some() {
+                    continue;
+                }
+                if h_report.offline_mode && !matches!(status, WebRtcLeakStatus::Offline) {
+                    break;
+                }
+                apply_webrtc_patch_to_report(&mut h_report, status, &finding);
+                if let Ok(h_json) = serde_json::to_string_pretty(&h_report) {
+                    let _ = atomic_write_bytes(&hist_path, h_json.as_bytes());
+                }
+                break;
+            }
+        }
+    }
+    Ok((finding, true))
+}
+
+pub fn patch_latest_scan_webrtc(status: &WebRtcLeakStatus) -> Result<Option<Finding>> {
+    let _guard = LATEST_SCAN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let scans_dir = app_data_dir().join("scans");
+    patch_latest_scan_webrtc_in(&scans_dir, status)
+}
+
+/// 兼容旧签名的无绑定补丁：仅在 `latest.json` 非离线且未发生网络刷新时更新 `latest.json`，绝不触碰历史归档。
+pub fn patch_latest_scan_webrtc_in(
+    scans_dir: &Path,
+    status: &WebRtcLeakStatus,
+) -> Result<Option<Finding>> {
+    let finding = build_webrtc_leak_finding(status);
+    let latest_path = scans_dir.join("latest.json");
     let Ok(raw) = fs::read_to_string(&latest_path) else {
         return Ok(finding);
     };
@@ -185,17 +429,10 @@ pub fn patch_latest_scan_webrtc(status: &WebRtcLeakStatus) -> Result<Option<Find
     if cached.offline_mode && !matches!(status, WebRtcLeakStatus::Offline) {
         return Ok(finding);
     }
-    cached.snapshot.network.leak_report.webrtc = status.clone();
-    let mut next_findings: Vec<Finding> = cached
-        .snapshot
-        .findings
-        .into_iter()
-        .filter(|f| f.rule_code != "NET_WEBRTC_LEAK")
-        .collect();
-    if let Some(ref f) = finding {
-        next_findings.insert(0, f.clone());
+    if cached.snapshot.network_refresh_id.is_some() {
+        return Ok(finding);
     }
-    cached.snapshot.findings = next_findings;
+    apply_webrtc_patch_to_report(&mut cached, status, &finding);
     let json = serde_json::to_string_pretty(&cached)?;
     atomic_write_bytes(&latest_path, json.as_bytes())?;
     Ok(finding)
@@ -545,7 +782,16 @@ pub fn create_snapshot_full_in(
     atomic_write_bytes(&snap_dir.join("meta.json"), meta_json.as_bytes())?;
     prune_old_entries(snapshots_root, "snap_", 30);
 
-    Ok(SnapshotReceipt::issue(snapshot_id, fingerprints))
+    let planned_diffs_after = meta
+        .diffs
+        .iter()
+        .map(|d| (d.target_uri.clone(), d.after.clone()))
+        .collect();
+    Ok(SnapshotReceipt::issue(
+        snapshot_id,
+        fingerprints,
+        planned_diffs_after,
+    ))
 }
 
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
@@ -712,10 +958,26 @@ pub fn rollback_snapshot_with_platform_in(
     rollback_snapshot_with_platform_force_in(snapshots_root, snapshot_id, platform, false)
 }
 
-fn read_user_path_for_uri(platform: &dyn PlatformAdapter, target_uri: &str) -> Result<Vec<String>> {
+pub(crate) fn path_entries_equivalent(a: &[String], b: &[String]) -> bool {
+    if a == b {
+        return true;
+    }
+    let a_empty = a.is_empty() || (a.len() == 1 && a[0].is_empty());
+    let b_empty = b.is_empty() || (b.len() == 1 && b[0].is_empty());
+    a_empty && b_empty
+}
+
+pub(crate) fn read_user_path_for_uri(
+    platform: &dyn PlatformAdapter,
+    target_uri: &str,
+) -> Result<Vec<String>> {
     if target_uri == "file://~/.profile#envpulse-path" {
         if let Some(managed) = platform.read_managed_user_path()? {
             return Ok(managed);
+        }
+    } else if target_uri == "reg://HKCU/Environment/Path" {
+        if let Some(raw) = platform.read_raw_user_path()? {
+            return Ok(raw.split(';').map(str::to_string).collect());
         }
     }
     Ok(platform
@@ -966,12 +1228,19 @@ pub fn rollback_snapshot_with_platform_force_in(
         if d.target_uri == "reg://HKCU/Environment/Path"
             || d.target_uri == "file://~/.profile#envpulse-path"
         {
-            let entries: Vec<String> = d
-                .before
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+            let entries: Vec<String> = if d.target_uri == "reg://HKCU/Environment/Path" {
+                // Windows 原值严格保留空项（含尾部分号）、引号与原始空白；兼容无尾空项的旧快照
+                d.before
+                    .split('\n')
+                    .map(|s| s.strip_suffix('\r').unwrap_or(s).to_string())
+                    .collect()
+            } else {
+                d.before
+                    .lines()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
             platform.write_user_path(&entries)?;
             restored_items += 1;
             if d.target_uri == "reg://HKCU/Environment/Path" {
@@ -979,7 +1248,7 @@ pub fn rollback_snapshot_with_platform_force_in(
             }
 
             let current_user_entries = read_user_path_for_uri(platform, &d.target_uri)?;
-            if current_user_entries != entries
+            if !path_entries_equivalent(&current_user_entries, &entries)
                 || (d.target_uri == "reg://HKCU/Environment/Path"
                     && platform.user_path_is_expand_sz() == Some(false))
             {

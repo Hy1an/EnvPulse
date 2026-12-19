@@ -215,7 +215,7 @@ export function PathEnvPage({
       {/* 高频命令遮蔽雷达 */}
       <div className={`${cardCls} p-4`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-[13px] font-semibold">高频命令遮蔽雷达</h3>
+          <h3 className="text-[15px] font-semibold">高频命令遮蔽雷达</h3>
           {pr.user_path_is_expand_sz !== null && (
             <AppTooltip
               isDark={isDark}
@@ -289,7 +289,7 @@ export function PathEnvPage({
                               ? "border-emerald-400/30 bg-emerald-400/10"
                               : "border-emerald-500/35 bg-emerald-50"
                             : isDark
-                              ? "border-white/[0.06] bg-[#1A1A1F]"
+                              ? "border-white/[0.06] bg-[#1C2028]"
                               : "border-zinc-200/80 bg-zinc-100"
                         }`}
                       >
@@ -400,20 +400,10 @@ export function PathEnvPage({
       {/* 静态持久化 PATH（置顶高亮重复与失效条目） */}
       <div className={`${cardCls} p-4`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-[13px] font-semibold tabular-nums">
+          <h3 className="text-[15px] font-semibold tabular-nums">
             静态持久化 PATH ({pr.static_entries.length} 条 · 失效{" "}
             {pr.missing_count} · 重复 {pr.duplicate_count})
           </h3>
-          {userFixableCount > 0 && (
-            <button
-              type="button"
-              onClick={handleOpenPreview}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${primaryBtnCls}`}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              <span>预览并修复 ({userFixableCount})</span>
-            </button>
-          )}
         </div>
 
         <div className={`divide-y ${dividerCls}`}>

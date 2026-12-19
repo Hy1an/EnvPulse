@@ -169,7 +169,7 @@ export function CachesPage({
         <div className="min-w-56 flex-1 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h3 className="text-[14px] font-semibold">存储空间分布</h3>
+              <h3 className="text-[15px] font-semibold">存储空间分布</h3>
               <p className={`mt-0.5 text-xs tabular-nums ${textMuted}`}>
                 已扫描总计 {formatBytes(safe + orphan + prot)} ·
                 受保护资产已自动锁定
@@ -279,10 +279,13 @@ export function CachesPage({
             item.risk_level === "ProtectedAsset" ||
             item.risk_level === "Restricted";
           const checked = selectedIds.has(item.id);
-          const pct = Math.min(
-            100,
-            Math.max(1, Math.round((item.size_bytes / totalAll) * 100)),
-          );
+          const pct =
+            item.size_bytes <= 0
+              ? 0
+              : Math.min(
+                  100,
+                  Math.max(1, Math.round((item.size_bytes / totalAll) * 100)),
+                );
 
           return (
             <div
@@ -295,7 +298,7 @@ export function CachesPage({
                     title="受保护资产已锁定，禁止选中清理"
                     className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
                       isDark
-                        ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-500"
+                        ? "border-white/[0.08] bg-[#1C2028] text-zinc-500"
                         : "border-zinc-200 bg-zinc-100 text-zinc-400"
                     }`}
                   >
@@ -311,7 +314,7 @@ export function CachesPage({
                           ? "border-zinc-100 bg-zinc-100 text-zinc-950"
                           : "border-zinc-900 bg-zinc-900 text-white"
                         : isDark
-                          ? "border-white/[0.16] bg-[#1A1A1F] hover:border-white/[0.3]"
+                          ? "border-white/[0.16] bg-[#1C2028] hover:border-white/[0.3]"
                           : "border-zinc-300 bg-white hover:border-zinc-500"
                     }`}
                   >
@@ -376,11 +379,11 @@ export function CachesPage({
                     <span className="font-semibold">
                       {formatBytes(item.size_bytes)}
                     </span>
-                    <span className={`text-[11px] ${textMuted}`}>{pct}%</span>
+                    <span className={`text-xs ${textMuted}`}>{pct}%</span>
                   </div>
                   <div
                     className={`h-1.5 w-full overflow-hidden rounded-full ${
-                      isDark ? "bg-[#1A1A1F]" : "bg-zinc-200"
+                      isDark ? "bg-[#1C2028]" : "bg-zinc-200"
                     }`}
                   >
                     <div
@@ -414,9 +417,9 @@ export function CachesPage({
       {/* 底部选中体积悬浮操作栏 */}
       {selectedItems.length > 0 && (
         <div
-          className={`sticky bottom-0 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 shadow-xl ${
+          className={`sticky bottom-0 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.18)] ${
             isDark
-              ? "border-white/[0.14] bg-[#131316]/95 backdrop-blur"
+              ? "border-white/[0.14] bg-[#15181E]/95 backdrop-blur"
               : "border-zinc-300 bg-white/95 backdrop-blur"
           }`}
         >
@@ -483,7 +486,7 @@ export function CachesPage({
               )}
             </div>
             <div>
-              <h3 className="text-sm font-semibold">确认安全移入回收站</h3>
+              <h3 className="text-[15px] font-semibold">确认安全移入回收站</h3>
               <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
                 即将将 {selectedItems.length} 项（约{" "}
                 <strong className="tabular-nums">

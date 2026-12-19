@@ -488,10 +488,22 @@ fn env_dir_or_default(env_key: &str, win_default: &str, unix_default: &str) -> s
     })
 }
 
-fn read_claude_context() -> (Option<String>, Option<String>) {
+fn read_claude_context() -> (Option<String>, Option<String>, bool) {
     let mut base_url = std::env::var("ANTHROPIC_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty());
+    let mut bedrock_or_vertex = std::env::var("CLAUDE_CODE_USE_BEDROCK")
+        .ok()
+        .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+        || std::env::var("CLAUDE_CODE_USE_VERTEX")
+            .ok()
+            .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
+    if base_url.is_none() {
+        base_url = std::env::var("ANTHROPIC_BEDROCK_BASE_URL")
+            .ok()
+            .or_else(|| std::env::var("ANTHROPIC_VERTEX_BASE_URL").ok())
+            .filter(|s| !s.trim().is_empty());
+    }
     let mut proxy = None;
     let base_dir = env_dir_or_default("CLAUDE_CONFIG_DIR", r"%USERPROFILE%\.claude", "~/.claude");
     // settings.local.json 优先级高于 settings.json
@@ -500,9 +512,18 @@ fn read_claude_context() -> (Option<String>, Option<String>) {
         if let Ok(raw) = fs::read_to_string(&settings) {
             if let Ok(Some(json)) = jsonc_parser::parse_to_serde_value(&raw, &Default::default()) {
                 if let Some(env_obj) = json.get("env").and_then(|v| v.as_object()) {
+                    if !bedrock_or_vertex {
+                        bedrock_or_vertex = env_obj
+                            .get("CLAUDE_CODE_USE_BEDROCK")
+                            .or_else(|| env_obj.get("CLAUDE_CODE_USE_VERTEX"))
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| s.trim() == "1" || s.eq_ignore_ascii_case("true"));
+                    }
                     if base_url.is_none() {
                         base_url = env_obj
                             .get("ANTHROPIC_BASE_URL")
+                            .or_else(|| env_obj.get("ANTHROPIC_BEDROCK_BASE_URL"))
+                            .or_else(|| env_obj.get("ANTHROPIC_VERTEX_BASE_URL"))
                             .and_then(|v| v.as_str())
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty());
@@ -521,7 +542,7 @@ fn read_claude_context() -> (Option<String>, Option<String>) {
             }
         }
     }
-    (base_url, proxy)
+    (base_url, proxy, bedrock_or_vertex)
 }
 
 fn read_codex_base_url() -> Option<String> {
@@ -644,6 +665,14 @@ fn read_dsh_base_url() -> Option<String> {
             continue;
         };
         for item in seq {
+            let is_disabled = item
+                .get("disabled")
+                .or_else(|| item.get("disable"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if is_disabled {
+                continue;
+            }
             if let Some(u) = item
                 .get("config")
                 .and_then(|c| c.get("baseURL"))
@@ -841,7 +870,10 @@ pub fn collect_agent_contexts(
             .as_str()
         {
             "claude_code" => {
-                let (u, p) = read_claude_context();
+                let (u, p, is_cloud_backend) = read_claude_context();
+                if is_cloud_backend && u.is_none() {
+                    continue;
+                }
                 (false, OfficialProvider::Claude, u, p)
             }
             "codex" => (false, OfficialProvider::OpenAi, read_codex_base_url(), None),

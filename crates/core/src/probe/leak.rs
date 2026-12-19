@@ -1,6 +1,6 @@
 use crate::model::{
     CustomIpProvider, DnsLeakStatus, ExitIpInfo, IpType, Ipv6LeakStatus, LeakReport,
-    WebRtcCandidate, WebRtcLeakStatus,
+    WebRtcCandidate, WebRtcGatherOutcome, WebRtcLeakStatus,
 };
 use crate::rules::EgressProviderRule;
 use hickory_resolver::Resolver;
@@ -11,7 +11,11 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 pub const IPAPI_IS_URL: &str = "https://api.ipapi.is/";
-const IPV6_PROBE_URL: &str = "https://api6.ipify.org";
+const IPV6_PROBE_URLS: &[&str] = &[
+    "https://api6.ipify.org",
+    "https://ipv6.icanhazip.com",
+    "https://v6.ident.me",
+];
 
 type ClientPool = Mutex<HashMap<(Option<String>, u64), reqwest::Client>>;
 
@@ -431,6 +435,50 @@ pub fn parse_generic_ip_json(
     })
 }
 
+pub fn parse_cf_trace_text(
+    provider_name: &str,
+    body: &str,
+    restricted_countries: &[String],
+) -> Option<ExitIpInfo> {
+    let mut ip: Option<String> = None;
+    let mut country: Option<String> = None;
+    let mut colo: Option<String> = None;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("ip=") {
+            let v = val.trim();
+            if !v.is_empty() && v.parse::<IpAddr>().is_ok() {
+                ip = Some(v.to_string());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("loc=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                country = Some(v.to_ascii_uppercase());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("colo=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                colo = Some(v.to_string());
+            }
+        }
+    }
+    let ip = ip?;
+    let country_code = country.unwrap_or_else(|| "UNKNOWN".to_string());
+    let is_restricted_region = restricted_countries
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(&country_code));
+    Some(ExitIpInfo {
+        ip,
+        country_code,
+        region: colo,
+        isp: Some("Cloudflare Trace".to_string()),
+        asn: None,
+        ip_type: IpType::Unknown,
+        is_restricted_region,
+        provider: provider_name.to_string(),
+    })
+}
+
 async fn fetch_json_ip_candidate(
     client: &reqwest::Client,
     url: &str,
@@ -444,6 +492,10 @@ async fn fetch_json_ip_candidate(
         .ok()?;
     if !resp.status().is_success() {
         return None;
+    }
+    if parser == "cf_trace" {
+        let text = resp.text().await.ok()?;
+        return parse_cf_trace_text(provider_name, &text, restricted_countries);
     }
     let json = resp.json::<serde_json::Value>().await.ok()?;
     match parser {
@@ -624,6 +676,9 @@ pub async fn query_egress_ip_with_rules(
         }
     }
 
+    let has_pinned = preferred_provider
+        .filter(|p| !p.trim().is_empty() && *p != "auto")
+        .is_some();
     if let Some(pref) = preferred_provider.filter(|p| !p.trim().is_empty() && *p != "auto") {
         if let Some(pos) = candidates.iter().position(|(id, name, _, _)| {
             id.eq_ignore_ascii_case(pref) || name.eq_ignore_ascii_case(pref)
@@ -633,12 +688,53 @@ pub async fn query_egress_ip_with_rules(
         }
     }
 
-    for (_id, name, url, parser) in candidates {
+    // 若用户显式锁定了首选源，先单独尝试首选源，保证结果一致性
+    let start_idx = if has_pinned && !candidates.is_empty() {
+        let (_id, name, url, parser) = &candidates[0];
         if let Some(info) =
-            fetch_json_ip_candidate(client, &url, &parser, &name, restricted_countries).await
+            fetch_json_ip_candidate(client, url, parser, name, restricted_countries).await
         {
             return Some(info);
         }
+        1
+    } else {
+        0
+    };
+
+    // 按优先级分批并发竞速（每批最多 3 个），防止单个源 TLS 握手慢或被节点限流拖垮整个 2.5s 预算
+    let mut idx = start_idx;
+    while idx < candidates.len() {
+        let end = (idx + 3).min(candidates.len());
+        let mut set = tokio::task::JoinSet::new();
+        for (order, (_id, name, url, parser)) in candidates[idx..end].iter().enumerate() {
+            let c = client.clone();
+            let name = name.clone();
+            let url = url.clone();
+            let parser = parser.clone();
+            let rc = restricted_countries.to_vec();
+            set.spawn(async move {
+                (
+                    order,
+                    fetch_json_ip_candidate(&c, &url, &parser, &name, &rc).await,
+                )
+            });
+        }
+        let mut first_unknown_geo: Option<ExitIpInfo> = None;
+        while let Some(res) = set.join_next().await {
+            if let Ok((_order, Some(info))) = res {
+                if info.country_code != "UNKNOWN" {
+                    set.abort_all();
+                    return Some(info);
+                }
+                if first_unknown_geo.is_none() {
+                    first_unknown_geo = Some(info);
+                }
+            }
+        }
+        if let Some(info) = first_unknown_geo {
+            return Some(info);
+        }
+        idx = end;
     }
 
     None
@@ -720,6 +816,11 @@ fn is_restricted(country: &str, restricted_countries: &[String]) -> bool {
 }
 
 /// 纯函数：IPv6 泄露判定
+pub fn is_unknown_country(code: &str) -> bool {
+    let norm = code.trim().to_ascii_uppercase();
+    norm.is_empty() || matches!(norm.as_str(), "UNKNOWN" | "ZZ" | "XX" | "N/A")
+}
+
 pub fn classify_ipv6_leak(
     direct_ipv6: Option<&str>,
     direct_country: Option<&str>,
@@ -739,20 +840,20 @@ pub fn classify_ipv6_leak(
         };
     }
 
-    let proxy_non_restricted = proxy_country
-        .map(|pc| !is_restricted(pc, restricted_countries))
-        .unwrap_or(false);
+    let known_proxy_country = proxy_country
+        .map(str::trim)
+        .filter(|pc| !is_unknown_country(pc));
+    let proxy_non_restricted =
+        known_proxy_country.is_some_and(|pc| !is_restricted(pc, restricted_countries));
     let direct_restricted = is_restricted(&dc, restricted_countries);
-    let country_mismatch = dc != "UNKNOWN"
-        && proxy_country
-            .map(|pc| !pc.eq_ignore_ascii_case(&dc))
-            .unwrap_or(false);
+    let country_mismatch = !is_unknown_country(&dc)
+        && known_proxy_country.is_some_and(|pc| !pc.eq_ignore_ascii_case(&dc));
 
     if (proxy_non_restricted && direct_restricted) || (proxy_non_restricted && country_mismatch) {
         return Ipv6LeakStatus::Ipv6Leak {
             direct_ipv6: dv6.to_string(),
             direct_country: dc,
-            proxy_country: proxy_country.map(|s| s.to_ascii_uppercase()),
+            proxy_country: known_proxy_country.map(|s| s.to_ascii_uppercase()),
         };
     }
 
@@ -785,15 +886,17 @@ pub fn classify_dns_leak(
     };
 
     let dc = dns_country.unwrap_or("UNKNOWN").to_ascii_uppercase();
-    let proxy_non_restricted = proxy_country
-        .map(|pc| !is_restricted(pc, restricted_countries))
-        .unwrap_or(false);
+    let known_proxy_country = proxy_country
+        .map(str::trim)
+        .filter(|pc| !is_unknown_country(pc));
+    let proxy_non_restricted =
+        known_proxy_country.is_some_and(|pc| !is_restricted(pc, restricted_countries));
 
     if proxy_non_restricted && is_restricted(&dc, restricted_countries) {
         return DnsLeakStatus::DnsLeak {
             dns_exit_ip: exit_ip.to_string(),
             dns_country: dc,
-            proxy_country: proxy_country.map(|s| s.to_ascii_uppercase()),
+            proxy_country: known_proxy_country.map(|s| s.to_ascii_uppercase()),
         };
     }
 
@@ -831,8 +934,9 @@ pub fn classify_webrtc_leak(
             .get(ip)
             .map(|s| s.to_ascii_uppercase())
             .unwrap_or_else(|| "UNKNOWN".to_string());
-        let same_country_as_proxy =
-            ctry != "UNKNOWN" && proxy_country.is_some_and(|pc| pc.eq_ignore_ascii_case(&ctry));
+        let same_country_as_proxy = !is_unknown_country(&ctry)
+            && proxy_country
+                .is_some_and(|pc| !is_unknown_country(pc) && pc.eq_ignore_ascii_case(&ctry));
         if same_country_as_proxy {
             continue;
         }
@@ -850,24 +954,103 @@ pub fn classify_webrtc_leak(
     WebRtcLeakStatus::Safe { srflx_ips }
 }
 
-async fn fetch_ipv6_addr(client: &reqwest::Client) -> Option<String> {
-    let resp = timeout(
-        Duration::from_millis(1500),
-        client.get(IPV6_PROBE_URL).send(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !resp.status().is_success() {
-        return None;
+fn classify_ipv6_reqwest_error(err: &reqwest::Error) -> &'static str {
+    if err.is_timeout() {
+        return "timeout";
     }
-    let body = resp.text().await.ok()?;
-    let trimmed = body.trim();
-    if let Ok(IpAddr::V6(_)) = trimmed.parse::<IpAddr>() {
-        Some(trimmed.to_string())
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        let msg = cause.to_string().to_ascii_lowercase();
+        if msg.contains("tls") || msg.contains("ssl") || msg.contains("cert") {
+            return "tls";
+        }
+        if msg.contains("dns") || msg.contains("resolve") || msg.contains("lookup") {
+            return "dns";
+        }
+        source = cause.source();
+    }
+    if err.is_connect() {
+        "connect"
+    } else if err.is_body() || err.is_decode() {
+        "body_read"
     } else {
-        None
+        "request"
     }
+}
+
+async fn fetch_single_ipv6_addr(
+    client: &reqwest::Client,
+    url: &str,
+    per_timeout_ms: u64,
+) -> Result<String, String> {
+    let resp = client
+        .get(url)
+        .timeout(Duration::from_millis(per_timeout_ms))
+        .send()
+        .await
+        .map_err(|err| classify_ipv6_reqwest_error(&err).to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("http_{}", status.as_u16()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|err| classify_ipv6_reqwest_error(&err).to_string())?;
+    let trimmed = body.trim();
+    if let Ok(IpAddr::V6(address)) = trimmed.parse::<IpAddr>() {
+        if !is_private_or_local_ip(trimmed)
+            && !address.is_multicast()
+            && address.to_ipv4_mapped().is_none()
+        {
+            return Ok(address.to_string());
+        }
+    }
+    Err("invalid_ipv6_body".to_string())
+}
+
+/// 并发竞速多个纯 IPv6 回显端点，返回首个合法 IPv6 地址；全部失败时给出不含 IP 的分类错误摘要。
+pub async fn probe_ipv6_addr_with_endpoints(
+    client: &reqwest::Client,
+    urls: &[&str],
+    per_timeout_ms: u64,
+) -> Result<String, String> {
+    if urls.is_empty() {
+        return Err("IPv6 探测失败：未配置可用探测端点".to_string());
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for &url in urls {
+        let endpoint_client = client.clone();
+        let endpoint = url.to_string();
+        set.spawn(async move {
+            fetch_single_ipv6_addr(&endpoint_client, &endpoint, per_timeout_ms).await
+        });
+    }
+    let mut errors = Vec::new();
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok(Ok(ip)) => {
+                set.abort_all();
+                return Ok(ip);
+            }
+            Ok(Err(kind)) => errors.push(kind),
+            Err(_) => errors.push("task_error".to_string()),
+        }
+    }
+    errors.sort();
+    errors.dedup();
+    if errors == ["timeout"] {
+        return Err(format!(
+            "IPv6 探测超时：{} 个来源均未在 {} 毫秒内返回，无法判断 IPv6 出口",
+            urls.len(),
+            per_timeout_ms
+        ));
+    }
+    Err(format!(
+        "IPv6 探测失败（{} 个源均不可用：{}），无法确认是否启用或存在泄露",
+        urls.len(),
+        errors.join("/")
+    ))
 }
 
 pub async fn probe_ipv6_leak(
@@ -879,20 +1062,23 @@ pub async fn probe_ipv6_leak(
     let (direct_v6, proxy_v6) = tokio::join!(
         async {
             match direct_client {
-                Some(c) => fetch_ipv6_addr(c).await,
-                None => None,
+                Some(c) => probe_ipv6_addr_with_endpoints(c, IPV6_PROBE_URLS, 2800).await,
+                None => Err("未初始化直连探测客户端".to_string()),
             }
         },
         async {
             match proxy_client {
-                Some(c) => fetch_ipv6_addr(c).await,
+                Some(c) => probe_ipv6_addr_with_endpoints(c, IPV6_PROBE_URLS, 2800)
+                    .await
+                    .ok(),
                 None => None,
             }
         }
     );
 
-    let Some(dv6) = direct_v6 else {
-        return Ipv6LeakStatus::Ipv6Disabled;
+    let dv6 = match direct_v6 {
+        Ok(ip) => ip,
+        Err(reason) => return Ipv6LeakStatus::CheckFailed { reason },
     };
 
     let lookup_client = proxy_client.or(direct_client);
@@ -929,76 +1115,310 @@ fn extract_ip_from_txt(txt: &str) -> Option<String> {
     None
 }
 
-pub async fn probe_dns_leak(
-    profile_client: Option<&reqwest::Client>,
+/// 按 TXT 记录格式提取递归 DNS 出口 IP，避免误取 ECS 子网或客户端 IP：
+/// - `whoami.ds.akahelp.net.` 优先提取 `"ns"` 记录；
+/// - `o-o.myaddr.l.google.com.` 跳过 `edns0-client-subnet` 记录。
+pub fn extract_dns_resolver_ip_from_txt_records(host: &str, records: &[String]) -> Option<String> {
+    let lower_host = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower_host == "whoami.ds.akahelp.net" {
+        for rec in records {
+            let trimmed = rec.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("\"ns\"") || lower.starts_with("ns ") || lower.starts_with("ns\t")
+            {
+                if let Some(ip) = extract_ip_from_txt(trimmed) {
+                    return Some(ip);
+                }
+            }
+        }
+        return None;
+    }
+    if lower_host == "o-o.myaddr.l.google.com" {
+        for rec in records {
+            let trimmed = rec.trim();
+            if trimmed.to_ascii_lowercase().contains("edns0-client-subnet") {
+                continue;
+            }
+            if let Some(ip) = extract_ip_from_txt(trimmed) {
+                return Some(ip);
+            }
+        }
+        return None;
+    }
+    for rec in records {
+        if let Some(ip) = extract_ip_from_txt(rec) {
+            return Some(ip);
+        }
+    }
+    None
+}
+
+/// 多样本 DNS 防抖分类器：
+/// - 命中 Fake-IP 立即返回 `FakeIpTakenOver`；
+/// - 样本为空或彼此矛盾（分流/波动）或 Fake-IP 解析失败且仅有单一样本时返回中性 `CheckFailed`；
+/// - 仅在证据充分且一致时返回确定 `DnsLeak`，不把单次波动误报为泄露也不隐藏真实泄露。
+pub fn classify_dns_leak_samples(
+    resolved_ips: &[IpAddr],
+    openai_lookup_ok: bool,
+    resolver_samples: &[(String, Option<String>)],
     proxy_country: Option<&str>,
     restricted_countries: &[String],
 ) -> DnsLeakStatus {
-    let Ok(builder) = Resolver::builder_tokio() else {
-        return DnsLeakStatus::CheckFailed {
-            reason: "无法读取系统 DNS 配置".to_string(),
-        };
-    };
-    let resolver = builder.build();
-
-    let openai_lookup = timeout(
-        Duration::from_millis(2200),
-        resolver.lookup_ip("api.openai.com."),
-    )
-    .await;
-    let resolved_ips: Vec<IpAddr> = match openai_lookup {
-        Ok(Ok(res)) => res.iter().collect(),
-        _ => Vec::new(),
-    };
-
     if let Some(fake) = resolved_ips.iter().copied().find(|ip| is_fake_ip_v4(*ip)) {
         return DnsLeakStatus::FakeIpTakenOver {
             resolved_ip: fake.to_string(),
         };
     }
 
-    // 查询递归 DNS 出口 IP（主：whoami.ds.akahelp.net，备：o-o.myaddr.l.google.com）
-    let mut dns_exit_ip: Option<String> = None;
-    for host in ["whoami.ds.akahelp.net.", "o-o.myaddr.l.google.com."] {
-        if let Ok(Ok(txt_res)) =
-            timeout(Duration::from_millis(1800), resolver.txt_lookup(host)).await
-        {
-            for r in txt_res.iter() {
-                let txt = r.to_string();
-                if let Some(ip) = extract_ip_from_txt(&txt) {
-                    dns_exit_ip = Some(ip);
-                    break;
-                }
+    let Some((first_ip, first_country)) = resolver_samples.first() else {
+        return DnsLeakStatus::CheckFailed {
+            reason: if openai_lookup_ok {
+                "系统解析正常返回非 Fake-IP，但 TXT 出口查询超时或无响应，无法确认递归 DNS 归属"
+                    .to_string()
+            } else {
+                "系统 DNS 解析与独立 TXT 出口查询均超时或失败，无法判断是否存在泄露".to_string()
+            },
+        };
+    };
+
+    let known_proxy_country = proxy_country
+        .map(str::trim)
+        .filter(|pc| !is_unknown_country(pc));
+    if known_proxy_country.is_none() {
+        return DnsLeakStatus::CheckFailed {
+            reason: "当前网络出口地区未知，无法与递归 DNS 出口比较".to_string(),
+        };
+    }
+    let proxy_non_restricted =
+        known_proxy_country.is_some_and(|pc| !is_restricted(pc, restricted_countries));
+
+    if !proxy_non_restricted {
+        return DnsLeakStatus::Safe {
+            dns_exit_ip: Some(first_ip.clone()),
+            country_code: Some(
+                first_country
+                    .as_deref()
+                    .unwrap_or("UNKNOWN")
+                    .to_ascii_uppercase(),
+            ),
+        };
+    }
+
+    let mut restricted_sample: Option<(&str, String)> = None;
+    let mut restricted_known_count = 0usize;
+    let mut non_restricted_sample: Option<(&str, String)> = None;
+    for (ip, ctry_opt) in resolver_samples {
+        let Some(raw_c) = ctry_opt.as_deref() else {
+            continue;
+        };
+        if is_unknown_country(raw_c) {
+            continue;
+        }
+        let c = raw_c.trim().to_ascii_uppercase();
+        if is_restricted(&c, restricted_countries) {
+            restricted_known_count += 1;
+            if restricted_sample.is_none() {
+                restricted_sample = Some((ip.as_str(), c));
             }
-            if dns_exit_ip.is_some() {
-                break;
-            }
+        } else if non_restricted_sample.is_none() {
+            non_restricted_sample = Some((ip.as_str(), c));
         }
     }
 
-    let dns_country = match (&dns_exit_ip, profile_client) {
-        (Some(ip), Some(client)) => timeout(
-            Duration::from_millis(3200),
-            query_ipapi_is(client, Some(ip), restricted_countries),
-        )
-        .await
-        .ok()
-        .flatten()
-        .map(|i| i.country_code),
-        _ => None,
-    };
+    match (restricted_sample, non_restricted_sample) {
+        (Some((_, rc)), Some((_, nc))) => DnsLeakStatus::CheckFailed {
+            reason: format!(
+                "独立 TXT DNS 出口归属不一致（{rc}/{nc}），与系统解析路径可能存在分流或波动，建议重试确认"
+            ),
+        },
+        (Some((rip, rc)), None) => {
+            if !openai_lookup_ok && restricted_known_count < 2 {
+                DnsLeakStatus::CheckFailed {
+                    reason:
+                        "系统 Fake-IP 解析超时/失败，且独立 TXT 仅获单一已识别样本，证据不足以确认泄露"
+                            .to_string(),
+                }
+            } else {
+                DnsLeakStatus::DnsLeak {
+                    dns_exit_ip: rip.to_string(),
+                    dns_country: rc,
+                    proxy_country: known_proxy_country.map(|s| s.to_ascii_uppercase()),
+                }
+            }
+        }
+        (None, Some((nip, nc))) => DnsLeakStatus::Safe {
+            dns_exit_ip: Some(nip.to_string()),
+            country_code: Some(nc),
+        },
+        (None, None) => DnsLeakStatus::Safe {
+            dns_exit_ip: Some(first_ip.clone()),
+            country_code: Some("UNKNOWN".to_string()),
+        },
+    }
+}
 
-    classify_dns_leak(
+/// 使用操作系统与应用同路径的 `getaddrinfo`（`tokio::net::lookup_host`）解析目标域名，
+/// 避免独立 hickory resolver 实例选到与 Windows 系统不同的 DNS 路径导致假阳性波动。
+async fn lookup_system_ips_once(host: &str, timeout_ms: u64) -> Result<Vec<IpAddr>, ()> {
+    match timeout(
+        Duration::from_millis(timeout_ms),
+        tokio::net::lookup_host((host, 443)),
+    )
+    .await
+    {
+        Ok(Ok(addrs)) => {
+            let ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+            if ips.is_empty() {
+                Err(())
+            } else {
+                Ok(ips)
+            }
+        }
+        _ => Err(()),
+    }
+}
+
+fn dns_txt_fields(record: &hickory_resolver::proto::rr::rdata::TXT) -> String {
+    record
+        .iter()
+        .map(|field| String::from_utf8_lossy(field))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn lookup_txt_resolver_ip(
+    resolver: &hickory_resolver::TokioResolver,
+    host: &str,
+    timeout_ms: u64,
+) -> Option<String> {
+    let txt_res = timeout(Duration::from_millis(timeout_ms), resolver.txt_lookup(host))
+        .await
+        .ok()?
+        .ok()?;
+    let records: Vec<String> = txt_res.iter().map(dns_txt_fields).collect();
+    extract_dns_resolver_ip_from_txt_records(host, &records)
+}
+
+pub async fn probe_dns_leak(
+    profile_client: Option<&reqwest::Client>,
+    proxy_country: Option<&str>,
+    restricted_countries: &[String],
+) -> DnsLeakStatus {
+    // 1. 优先使用系统同路径解析探测 api.openai.com 是否落入 Fake-IP；首轮超时/空结果则短退避重试一次
+    let mut openai_lookup_ok = false;
+    let mut resolved_ips = Vec::new();
+    for attempt in 0..2 {
+        match lookup_system_ips_once("api.openai.com", 1200).await {
+            Ok(ips) => {
+                openai_lookup_ok = true;
+                resolved_ips = ips;
+                if let Some(fake) = resolved_ips.iter().copied().find(|ip| is_fake_ip_v4(*ip)) {
+                    return DnsLeakStatus::FakeIpTakenOver {
+                        resolved_ip: fake.to_string(),
+                    };
+                }
+                break;
+            }
+            Err(()) if attempt == 0 => {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            Err(()) => {}
+        }
+    }
+
+    let Ok(builder) = Resolver::builder_tokio() else {
+        return DnsLeakStatus::CheckFailed {
+            reason: if openai_lookup_ok {
+                "系统解析返回非 Fake-IP，但无法初始化 TXT 探测器以确认递归 DNS 归属".to_string()
+            } else {
+                "系统 DNS 解析超时/失败，且无法读取系统 DNS 配置执行 TXT 复核".to_string()
+            },
+        };
+    };
+    let resolver = builder.build();
+
+    // 2. 并发查询两个权威 TXT 出口源（getaddrinfo 不支持 TXT，故仅 TXT 查询使用 hickory），收集多样本交叉校验
+    let (aka_ip, google_ip) = tokio::join!(
+        lookup_txt_resolver_ip(&resolver, "whoami.ds.akahelp.net.", 1500),
+        lookup_txt_resolver_ip(&resolver, "o-o.myaddr.l.google.com.", 1500),
+    );
+
+    let mut distinct_ips = Vec::new();
+    for ip in [aka_ip, google_ip].into_iter().flatten() {
+        if !distinct_ips.contains(&ip) {
+            distinct_ips.push(ip);
+        }
+    }
+
+    // 3. 并发查询最多 2 个不同递归 DNS 出口 IP 的归属地
+    let mut resolver_samples: Vec<(String, Option<String>)> = Vec::new();
+    if !distinct_ips.is_empty() {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, ip) in distinct_ips.into_iter().take(2).enumerate() {
+            let client_opt = profile_client.cloned();
+            let rc = restricted_countries.to_vec();
+            set.spawn(async move {
+                let country = match client_opt {
+                    Some(c) => timeout(
+                        Duration::from_millis(2200),
+                        query_ipapi_is(&c, Some(&ip), &rc),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|i| i.country_code),
+                    None => None,
+                };
+                (idx, ip, country)
+            });
+        }
+        let mut collected = Vec::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok(item) = res {
+                collected.push(item);
+            }
+        }
+        collected.sort_by_key(|(idx, _, _)| *idx);
+        resolver_samples = collected.into_iter().map(|(_, ip, c)| (ip, c)).collect();
+    }
+
+    let status = classify_dns_leak_samples(
         &resolved_ips,
-        dns_exit_ip.as_deref(),
-        dns_country.as_deref(),
+        openai_lookup_ok,
+        &resolver_samples,
         proxy_country,
         restricted_countries,
-    )
+    );
+
+    if matches!(status, DnsLeakStatus::DnsLeak { .. })
+        && resolver_samples
+            .iter()
+            .filter(|(_, country)| {
+                country
+                    .as_deref()
+                    .is_some_and(|code| !is_unknown_country(code))
+            })
+            .count()
+            < 2
+    {
+        let retry_ips = lookup_system_ips_once("api.openai.com", 800)
+            .await
+            .unwrap_or_default();
+        return classify_dns_leak_samples(
+            &retry_ips,
+            !retry_ips.is_empty(),
+            &resolver_samples,
+            proxy_country,
+            restricted_countries,
+        );
+    }
+
+    status
 }
 
 pub async fn evaluate_webrtc_candidates_async(
     candidates: &[WebRtcCandidate],
+    outcome: WebRtcGatherOutcome,
     proxy_ipv4: Option<&str>,
     proxy_country: Option<&str>,
     restricted_countries: &[String],
@@ -1016,7 +1436,7 @@ pub async fn evaluate_webrtc_candidates_async(
         .collect();
 
     if srflx_ips.is_empty() {
-        return WebRtcLeakStatus::Safe { srflx_ips };
+        return WebRtcLeakStatus::CheckFailed { reason: outcome };
     }
 
     let client = get_shared_client(None, 2200);
@@ -1085,3 +1505,19 @@ pub async fn probe_leaks(
 
 #[allow(dead_code)]
 fn _unused_v4_check(_ip: Ipv4Addr) {}
+
+#[cfg(test)]
+mod dns_tests {
+    use super::{dns_txt_fields, extract_dns_resolver_ip_from_txt_records};
+    use hickory_resolver::proto::rr::rdata::TXT;
+
+    #[test]
+    fn akamai_txt_keeps_field_boundaries() {
+        let record = TXT::new(vec!["ns".into(), "203.0.113.53".into()]);
+        let address = extract_dns_resolver_ip_from_txt_records(
+            "whoami.ds.akahelp.net.",
+            &[dns_txt_fields(&record)],
+        );
+        assert_eq!(address.as_deref(), Some("203.0.113.53"));
+    }
+}

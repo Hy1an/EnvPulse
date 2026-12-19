@@ -1,16 +1,18 @@
 #![forbid(unsafe_code)]
 
 use envpulse_core::doctor::byok::{
-    has_byok_api_key, save_byok_api_key, test_byok_connection, ByokTestResult,
+    has_byok_api_key, save_byok_api_key, test_byok_connection_with_protocol, ByokTestResult,
 };
 use envpulse_core::doctor::redact::redact_text;
 use envpulse_core::doctor::report::{generate_markdown_report, host_os_summary};
 use envpulse_core::model::{
-    CustomIpProvider, ExitIpInfo, ExternalLookupLink, Finding, FixPlan, FullScanReport,
-    NetworkHealthReport, PluginHost, SkillHealth, VerifyStatus, WebRtcCandidate, WebRtcLeakStatus,
+    enrich_finding, CustomIpProvider, ExitIpInfo, ExternalLookupLink, Finding, FixPlan,
+    FullScanReport, NetworkHealthReport, PluginHost, ReadinessReport, SkillHealth, VerifyStatus,
+    WebRtcCandidate, WebRtcGatherOutcome, WebRtcLeakStatus,
 };
 use envpulse_core::platform::current_platform;
 use envpulse_core::probe::leak::{evaluate_webrtc_candidates_async, test_ip_provider_url};
+use envpulse_core::probe::readiness::scan_readiness;
 use envpulse_core::repair::executor::{
     clean_cache_items, terminate_process_checked, CleanCacheReport, TerminateProcessReport,
 };
@@ -23,15 +25,16 @@ use envpulse_core::repair::plugin_fixer::{
 };
 use envpulse_core::repair::readiness_fixer::{apply_ps_execution_policy_fix, PathAppendFixer};
 use envpulse_core::repair::skill_fixer::{
-    build_skill_sync_op, default_shared_skills_dir, unify_skill_apply, unify_skill_plan,
-    SkillSyncFixer,
+    build_skill_sync_op_with_target, default_shared_skills_dir, unify_skill_apply,
+    unify_skill_plan, validate_unify_target_paths, SkillSyncFixer,
 };
 use envpulse_core::repair::snapshot::{
-    atomic_write_bytes, compute_action_hash, create_snapshot_full_in, create_snapshot_with_diffs,
-    list_snapshots, load_ignored_findings, load_latest_scan, patch_latest_scan_webrtc,
-    read_snapshot_diff, rollback_snapshot_verified, save_ignored_findings, save_latest_scan,
-    save_plan_with_action, update_latest_scan_only, verify_and_consume_plan, RollbackReport,
-    SnapshotDiffDetail, SnapshotMeta,
+    atomic_write_bytes, build_webrtc_leak_finding, compute_action_hash, create_snapshot_full_in,
+    create_snapshot_with_diffs, current_host_fingerprint, list_snapshots, load_ignored_findings,
+    load_latest_scan, merge_network_refresh_into_latest, new_refresh_id,
+    patch_latest_scan_webrtc_bound, read_snapshot_diff, rollback_snapshot_verified,
+    save_ignored_findings, save_latest_scan, save_plan_with_action, verify_and_consume_plan,
+    NetworkRefreshMerge, RollbackReport, SnapshotDiffDetail, SnapshotMeta, WebRtcPatchBinding,
 };
 use envpulse_core::rules::{
     app_data_dir, app_logs_dir, expand_path_vars, init_user_rules_dir, is_portable_mode,
@@ -42,6 +45,7 @@ use envpulse_core::scanner::mcp_skill::{hydrate_mcp_spec_from_rules, scan_custom
 use envpulse_core::scanner::network::{scan_network_with_tools, NetworkScanOverrides};
 use envpulse_core::scanner::{run_full_scan, ScanOptions};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,7 +70,7 @@ fn load_portable_window_state() -> Option<PortableWindowState> {
 }
 
 fn save_portable_window_state(width: u32, height: u32) {
-    if width < 1060 || height < 680 {
+    if width < 1180 || height < 680 {
         return;
     }
     let dir = app_data_dir();
@@ -83,6 +87,11 @@ struct NetworkRefreshPayload {
     network: NetworkHealthReport,
     egress_lookup_links: Vec<ExternalLookupLink>,
     findings: Vec<Finding>,
+    readiness_report: Option<ReadinessReport>,
+    readiness_findings: Option<Vec<Finding>>,
+    scan_id: Option<String>,
+    network_refresh_id: Option<String>,
+    persisted: bool,
 }
 
 #[tauri::command]
@@ -116,7 +125,7 @@ async fn scan_environment(
     };
     let report = run_full_scan(&rules, platform.as_ref(), &options).await;
     tracing::info!(
-        "环境体检完成: offline={}, tools={}, findings={}, duration_ms={}",
+        "环境体检完成（核心扫描，不含异步 WebRTC）: offline={}, tools={}, findings={}, duration_ms={}",
         offline,
         report.snapshot.tools.len(),
         report.snapshot.findings.len(),
@@ -149,10 +158,19 @@ async fn scan_network_only(
         custom_proxy_port,
         probe_timeout_ms,
     };
-    let tools = load_latest_scan()
-        .map(|r| r.snapshot.tools)
+    let cached_opt = load_latest_scan();
+    let expected_scan_id = cached_opt.as_ref().map(|r| r.snapshot.scan_id.clone());
+    let expected_host_fp = current_host_fingerprint();
+    let refresh_id = if !offline && expected_scan_id.is_some() {
+        Some(new_refresh_id())
+    } else {
+        None
+    };
+    let tools = cached_opt
+        .as_ref()
+        .map(|r| r.snapshot.tools.clone())
         .unwrap_or_else(|| scan_agents(&rules.agents, platform.as_ref()).0);
-    let (network, egress_lookup_links, findings) = scan_network_with_tools(
+    let (network, egress_lookup_links, mut findings) = scan_network_with_tools(
         &rules.probes,
         platform.as_ref(),
         &tools,
@@ -160,27 +178,60 @@ async fn scan_network_only(
         &overrides,
     )
     .await;
-    if !offline {
-        if let Some(mut cached) = load_latest_scan() {
-            cached.offline_mode = false;
-            cached.egress_lookup_links = egress_lookup_links.clone();
-            cached.snapshot.network = network.clone();
-            let non_net: Vec<Finding> = cached
-                .snapshot
-                .findings
-                .into_iter()
-                .filter(|f| !f.rule_code.starts_with("NET_"))
-                .collect();
-            let mut merged = findings.clone();
-            merged.extend(non_net);
-            cached.snapshot.findings = merged;
-            let _ = update_latest_scan_only(&cached);
+    for f in &mut findings {
+        enrich_finding(f);
+    }
+
+    let (readiness_report, readiness_findings) = if let Some(ref cached) = cached_opt {
+        let tools_r = tools.clone();
+        let path_r = cached.path_report.clone();
+        let mcp_r = cached.mcp_skill_report.mcp_servers.clone();
+        let egress_r = network.agent_egress.clone();
+        match tokio::task::spawn_blocking(move || {
+            scan_readiness(&tools_r, &path_r, &mcp_r, &egress_r)
+        })
+        .await
+        {
+            Ok((rep, mut rf)) => {
+                for f in &mut rf {
+                    enrich_finding(f);
+                }
+                (Some(rep), Some(rf))
+            }
+            Err(_) => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+
+    let mut persisted = false;
+    if let (false, Some(scan_id), Some(rid)) =
+        (offline, expected_scan_id.as_deref(), refresh_id.as_deref())
+    {
+        let merge = NetworkRefreshMerge {
+            expected_scan_id: scan_id,
+            expected_host_fp: &expected_host_fp,
+            refresh_id: rid,
+            network: &network,
+            egress_lookup_links: &egress_lookup_links,
+            net_findings: &findings,
+            readiness_report: readiness_report.as_ref(),
+            readiness_findings: readiness_findings.as_deref(),
+            offline_mode: offline,
+        };
+        if let Ok(applied) = merge_network_refresh_into_latest(&merge) {
+            persisted = applied;
         }
     }
     Ok(NetworkRefreshPayload {
         network,
         egress_lookup_links,
         findings,
+        readiness_report,
+        readiness_findings,
+        scan_id: expected_scan_id,
+        network_refresh_id: if persisted { refresh_id } else { None },
+        persisted,
     })
 }
 
@@ -188,6 +239,7 @@ async fn scan_network_only(
 struct WebRtcEvalPayload {
     webrtc: WebRtcLeakStatus,
     finding: Option<Finding>,
+    applied: bool,
 }
 
 #[tauri::command]
@@ -198,16 +250,26 @@ async fn test_ip_provider_cmd(url: String) -> Result<ExitIpInfo, String> {
         .map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+struct WebRtcBindingInput {
+    expected_scan_id: Option<String>,
+    expected_refresh_id: Option<String>,
+    patch_history: Option<bool>,
+}
+
 #[tauri::command]
 async fn evaluate_webrtc_candidates(
     candidates: Vec<WebRtcCandidate>,
+    outcome: Option<WebRtcGatherOutcome>,
     proxy_ipv4: Option<String>,
     proxy_country: Option<String>,
     offline: bool,
+    binding: Option<WebRtcBindingInput>,
 ) -> Result<WebRtcEvalPayload, String> {
     let rules = LoadedRules::load(None).map_err(|e| e.to_string())?;
     let status = evaluate_webrtc_candidates_async(
         &candidates,
+        outcome.unwrap_or_default(),
         proxy_ipv4.as_deref(),
         proxy_country.as_deref(),
         &rules.probes.egress_ip.ai_restricted_countries,
@@ -215,11 +277,50 @@ async fn evaluate_webrtc_candidates(
     )
     .await;
 
-    let finding = patch_latest_scan_webrtc(&status).map_err(|e| e.to_string())?;
+    let clean_scan_id = binding
+        .as_ref()
+        .and_then(|b| b.expected_scan_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_refresh_id = binding
+        .as_ref()
+        .and_then(|b| b.expected_refresh_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let patch_history_req = binding
+        .as_ref()
+        .and_then(|b| b.patch_history)
+        .unwrap_or(false);
+    let (finding, applied) = if !offline {
+        if let Some(scan_id) = clean_scan_id {
+            let allow_history = patch_history_req && clean_refresh_id.is_none();
+            let patch_binding = WebRtcPatchBinding {
+                expected_scan_id: scan_id,
+                expected_refresh_id: clean_refresh_id,
+                expected_host_fingerprint: current_host_fingerprint(),
+                patch_history: allow_history,
+            };
+            patch_latest_scan_webrtc_bound(&status, &patch_binding).map_err(|e| e.to_string())?
+        } else {
+            (build_webrtc_leak_finding(&status), false)
+        }
+    } else {
+        (None, false)
+    };
+    tracing::info!(
+        "WebRTC 探测完成: status={}, candidates={}, applied={}, added_webrtc_finding={}",
+        status.log_summary(),
+        candidates.len(),
+        applied,
+        finding.is_some()
+    );
 
     Ok(WebRtcEvalPayload {
         webrtc: status,
         finding,
+        applied,
     })
 }
 
@@ -467,6 +568,25 @@ async fn apply_mcp_sync_cmd(
     .map_err(|e| format!("后台执行 MCP 同步异常: {e}"))?
 }
 
+#[derive(Deserialize)]
+struct SkillSyncApplyRequest {
+    op_kind: String,
+    skill_name: String,
+    target_agent_id: Option<String>,
+    source_dir: Option<String>,
+    target_path: Option<String>,
+    shared_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UnifySkillApplyRequest {
+    skill_name: String,
+    baseline_source_dir: String,
+    target_agent_ids: Vec<String>,
+    target_paths: Option<BTreeMap<String, String>>,
+    shared_dir: Option<String>,
+}
+
 #[tauri::command]
 async fn plan_skill_sync_cmd(
     op_lock: State<'_, GlobalOpLock>,
@@ -474,6 +594,7 @@ async fn plan_skill_sync_cmd(
     skill_name: String,
     target_agent_id: Option<String>,
     source_dir: Option<String>,
+    target_path: Option<String>,
     shared_dir: Option<String>,
 ) -> Result<FixPlan, String> {
     let _guard = op_lock
@@ -486,6 +607,7 @@ async fn plan_skill_sync_cmd(
             &skill_name,
             &target_agent_id,
             &source_dir,
+            &target_path,
             &shared_dir,
         ))
         .map_err(|e| e.to_string())?;
@@ -495,11 +617,12 @@ async fn plan_skill_sync_cmd(
             .filter(|s| !s.trim().is_empty())
             .map(|s| expand_path_vars(&s))
             .unwrap_or_else(default_shared_skills_dir);
-        let op = build_skill_sync_op(
+        let op = build_skill_sync_op_with_target(
             &op_kind,
             &skill_name,
             target_agent_id.as_deref(),
             source_dir.as_deref(),
+            target_path.as_deref(),
             &rules.agents,
         )
         .map_err(|e| e.to_string())?;
@@ -522,22 +645,27 @@ async fn plan_skill_sync_cmd(
 async fn apply_skill_sync_cmd(
     op_lock: State<'_, GlobalOpLock>,
     plan_id: String,
-    op_kind: String,
-    skill_name: String,
-    target_agent_id: Option<String>,
-    source_dir: Option<String>,
-    shared_dir: Option<String>,
+    req: SkillSyncApplyRequest,
 ) -> Result<VerifyStatus, String> {
     let _guard = op_lock
         .0
         .try_lock()
         .map_err(|_| "当前正在执行另一项扫描/修复/清理操作，请稍候完成".to_string())?;
     tokio::task::spawn_blocking(move || {
+        let SkillSyncApplyRequest {
+            op_kind,
+            skill_name,
+            target_agent_id,
+            source_dir,
+            target_path,
+            shared_dir,
+        } = req;
         let action_hash = compute_action_hash(&(
             &op_kind,
             &skill_name,
             &target_agent_id,
             &source_dir,
+            &target_path,
             &shared_dir,
         ))
         .map_err(|e| e.to_string())?;
@@ -549,11 +677,12 @@ async fn apply_skill_sync_cmd(
             .filter(|s| !s.trim().is_empty())
             .map(|s| expand_path_vars(&s))
             .unwrap_or_else(default_shared_skills_dir);
-        let op = build_skill_sync_op(
+        let op = build_skill_sync_op_with_target(
             &op_kind,
             &skill_name,
             target_agent_id.as_deref(),
             source_dir.as_deref(),
+            target_path.as_deref(),
             &rules.agents,
         )
         .map_err(|e| e.to_string())?;
@@ -596,6 +725,7 @@ async fn plan_unify_skill_cmd(
     skill_name: String,
     baseline_source_dir: String,
     target_agent_ids: Vec<String>,
+    target_paths: Option<BTreeMap<String, String>>,
     shared_dir: Option<String>,
 ) -> Result<FixPlan, String> {
     let _guard = op_lock
@@ -607,6 +737,7 @@ async fn plan_unify_skill_cmd(
             &skill_name,
             &baseline_source_dir,
             &target_agent_ids,
+            &target_paths,
             &shared_dir,
         ))
         .map_err(|e| e.to_string())?;
@@ -622,6 +753,8 @@ async fn plan_unify_skill_cmd(
             .iter()
             .filter(|a| target_agent_ids.contains(&a.id))
             .collect();
+        validate_unify_target_paths(&skill_name, &agents, target_paths.as_ref())
+            .map_err(|e| e.to_string())?;
         let unify = unify_skill_plan(
             platform.as_ref(),
             &shared_root,
@@ -647,20 +780,25 @@ async fn plan_unify_skill_cmd(
 async fn apply_unify_skill_cmd(
     op_lock: State<'_, GlobalOpLock>,
     plan_id: String,
-    skill_name: String,
-    baseline_source_dir: String,
-    target_agent_ids: Vec<String>,
-    shared_dir: Option<String>,
+    req: UnifySkillApplyRequest,
 ) -> Result<VerifyStatus, String> {
     let _guard = op_lock
         .0
         .try_lock()
         .map_err(|_| "当前正在执行另一项扫描/修复/清理操作，请稍候完成".to_string())?;
     tokio::task::spawn_blocking(move || {
+        let UnifySkillApplyRequest {
+            skill_name,
+            baseline_source_dir,
+            target_agent_ids,
+            target_paths,
+            shared_dir,
+        } = req;
         let action_hash = compute_action_hash(&(
             &skill_name,
             &baseline_source_dir,
             &target_agent_ids,
+            &target_paths,
             &shared_dir,
         ))
         .map_err(|e| e.to_string())?;
@@ -678,6 +816,8 @@ async fn apply_unify_skill_cmd(
             .iter()
             .filter(|a| target_agent_ids.contains(&a.id))
             .collect();
+        validate_unify_target_paths(&skill_name, &agents, target_paths.as_ref())
+            .map_err(|e| e.to_string())?;
         let baseline = expand_path_vars(&baseline_source_dir);
         let unify = unify_skill_plan(
             platform.as_ref(),
@@ -982,8 +1122,15 @@ async fn test_byok_cmd(
     base_url: String,
     model: String,
     unsaved_api_key: Option<String>,
+    protocol: Option<String>,
 ) -> ByokTestResult {
-    test_byok_connection(&base_url, &model, unsaved_api_key.as_deref()).await
+    test_byok_connection_with_protocol(
+        &base_url,
+        &model,
+        unsaved_api_key.as_deref(),
+        protocol.as_deref().unwrap_or("openai_chat"),
+    )
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1071,7 +1218,7 @@ pub fn run() {
                 let mut target_h = 840u32;
                 if portable {
                     if let Some(saved) = load_portable_window_state() {
-                        target_w = saved.width.max(1060);
+                        target_w = saved.width.max(1180);
                         target_h = saved.height.max(680);
                     }
                 }
@@ -1080,10 +1227,13 @@ pub fn run() {
                     let work = monitor.work_area();
                     let max_w = ((work.size.width as f64 / scale) * 0.92).floor() as u32;
                     let max_h = ((work.size.height as f64 / scale) * 0.92).floor() as u32;
-                    if max_w >= 1060 && target_w > max_w {
+                    let eff_min_w = 1180u32.min(max_w.max(960));
+                    let eff_min_h = 680u32.min(max_h.max(600));
+                    let _ = win.set_min_size(Some(LogicalSize::new(eff_min_w, eff_min_h)));
+                    if max_w >= eff_min_w && target_w > max_w {
                         target_w = max_w;
                     }
-                    if max_h >= 680 && target_h > max_h {
+                    if max_h >= eff_min_h && target_h > max_h {
                         target_h = max_h;
                     }
                 }

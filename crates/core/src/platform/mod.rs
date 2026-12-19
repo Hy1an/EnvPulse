@@ -92,6 +92,12 @@ pub trait PlatformAdapter: Send + Sync {
         Ok(None)
     }
 
+    /// 读取用户级 PATH 的原始未展开字符串（Windows: HKCU\Environment\Path 原值，保留尾部分号、空项、引号与原始空白）。
+    /// 返回 None 表示当前平台或 Mock 未提供原始文本，回退至 read_static_path。
+    fn read_raw_user_path(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Windows 额外检查：HKCU\Environment\Path 是否保持 REG_EXPAND_SZ
     fn user_path_is_expand_sz(&self) -> Option<bool> {
         None

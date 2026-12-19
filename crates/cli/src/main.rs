@@ -234,7 +234,9 @@ async fn main() -> Result<()> {
             println!("\n[4] Agent 综合就绪度 ({} 个):", rd.agent_summaries.len());
             for ag in &rd.agent_summaries {
                 let st = match ag.status {
+                    AgentReadinessKind::Ready if report.offline_mode => "本地就绪(离线)",
                     AgentReadinessKind::Ready => "就绪",
+                    AgentReadinessKind::ServiceStopped => "未启动",
                     AgentReadinessKind::Blocked => "缺依赖/受阻",
                     AgentReadinessKind::MissingCredentials => "未配置凭据",
                 };
@@ -318,10 +320,15 @@ async fn main() -> Result<()> {
 
             println!("防泄露检测:");
             match &net.leak_report.ipv6 {
-                Ipv6LeakStatus::Ipv6Disabled => println!("  - IPv6: 未启用/不可达（安全）"),
-                Ipv6LeakStatus::Safe { country_code, .. } => {
-                    println!("  - IPv6: 安全 ({country_code:?})");
+                Ipv6LeakStatus::Ipv6Disabled => println!("  - IPv6: 未启用/不可达"),
+                Ipv6LeakStatus::Safe {
+                    direct_ipv6: Some(_),
+                    country_code: Some(code),
+                    ..
+                } if !envpulse_core::probe::leak::is_unknown_country(code) => {
+                    println!("  - IPv6: 未发现泄露 ({code})");
                 }
+                Ipv6LeakStatus::Safe { .. } => println!("  - IPv6: 未确认"),
                 Ipv6LeakStatus::Ipv6Leak {
                     direct_ipv6,
                     direct_country,
@@ -332,23 +339,41 @@ async fn main() -> Result<()> {
                         redact_public_ip(direct_ipv6)
                     );
                 }
+                Ipv6LeakStatus::CheckFailed { reason } => {
+                    println!("  - IPv6: 探测失败/未知（{reason}）");
+                }
                 Ipv6LeakStatus::Offline => println!("  - IPv6: 离线未检测"),
             }
             match &net.leak_report.dns {
                 DnsLeakStatus::FakeIpTakenOver { resolved_ip } => {
-                    println!("  - DNS : Fake-IP 已接管 ({resolved_ip}，无本地 DNS 泄露)");
+                    println!("  - DNS : Fake-IP 已接管本次解析 ({resolved_ip})");
                 }
                 DnsLeakStatus::Safe {
                     dns_exit_ip,
                     country_code,
                 } => {
-                    println!(
-                        "  - DNS : 安全 ({} / {country_code:?})",
-                        dns_exit_ip
-                            .as_deref()
-                            .map(redact_public_ip)
-                            .unwrap_or_default()
-                    );
+                    let has_ip = dns_exit_ip.as_deref().is_some_and(|s| !s.trim().is_empty());
+                    let known_cc = country_code.as_deref().filter(|c| {
+                        let norm = c.trim().to_ascii_uppercase();
+                        !norm.is_empty()
+                            && !matches!(norm.as_str(), "UNKNOWN" | "ZZ" | "XX" | "N/A")
+                    });
+                    if has_ip && known_cc.is_some() {
+                        println!(
+                            "  - DNS : 未发现泄露 ({} / {})",
+                            redact_public_ip(dns_exit_ip.as_deref().unwrap_or_default()),
+                            known_cc.unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "  - DNS : 未确认 ({} / {})",
+                            dns_exit_ip
+                                .as_deref()
+                                .map(redact_public_ip)
+                                .unwrap_or_else(|| "无出口IP".to_string()),
+                            country_code.as_deref().unwrap_or("未知地区")
+                        );
+                    }
                 }
                 DnsLeakStatus::DnsLeak {
                     dns_exit_ip,

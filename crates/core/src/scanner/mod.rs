@@ -257,6 +257,8 @@ pub async fn run_full_scan(
             crate::platform::PlatformKind::Windows => "windows".to_string(),
             crate::platform::PlatformKind::Linux => "linux".to_string(),
         },
+        host_fingerprint: Some(crate::repair::snapshot::current_host_fingerprint()),
+        network_refresh_id: None,
         scanned_at_epoch_ms,
         duration_ms: start.elapsed().as_millis() as u64,
         tools,

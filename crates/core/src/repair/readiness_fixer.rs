@@ -8,7 +8,7 @@ use crate::repair::guard::{
 #[cfg(windows)]
 use crate::repair::snapshot::create_snapshot_with_diffs_in;
 use crate::repair::snapshot::{
-    record_after_fingerprints_in, rollback_snapshot_with_platform_force_in,
+    read_user_path_for_uri, record_after_fingerprints_in, rollback_snapshot_with_platform_force_in,
 };
 use crate::rules::{app_data_dir, expand_path_vars};
 #[cfg(windows)]
@@ -62,7 +62,8 @@ impl<'a> PathAppendFixer<'a> {
     }
 
     fn norm_key(&self, raw_or_expanded: &str) -> String {
-        let expanded = expand_path_vars(raw_or_expanded);
+        let clean = raw_or_expanded.trim().trim_matches('"').trim();
+        let expanded = expand_path_vars(clean);
         let trimmed = expanded
             .to_string_lossy()
             .trim()
@@ -76,18 +77,7 @@ impl<'a> PathAppendFixer<'a> {
     }
 
     fn read_managed_or_user_entries(&self) -> Result<Vec<String>> {
-        if self.platform.platform_kind() == PlatformKind::Linux {
-            if let Some(managed) = self.platform.read_managed_user_path()? {
-                return Ok(managed);
-            }
-        }
-        Ok(self
-            .platform
-            .read_static_path()?
-            .into_iter()
-            .filter(|e| e.scope == PathScope::User)
-            .map(|e| e.raw)
-            .collect())
+        read_user_path_for_uri(self.platform, self.target_uri())
     }
 
     fn compute_entries(&self) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
@@ -111,6 +101,22 @@ impl<'a> PathAppendFixer<'a> {
                     }
                 }
             }
+        } else if let Some(raw_user) = self.platform.read_raw_user_path()? {
+            if raw_user.contains('\r') || raw_user.contains('\n') {
+                anyhow::bail!(
+                    "安全拦截：Windows 用户级 PATH 原始值包含换行符（CR/LF），无法通过 Diff 无损预览与回滚，已中止计划"
+                );
+            }
+            for e in &static_entries {
+                seen.insert(self.norm_key(&e.raw));
+            }
+            for seg in raw_user.split(';') {
+                let clean = seg.trim().trim_matches('"').trim();
+                if !clean.is_empty() {
+                    seen.insert(self.norm_key(clean));
+                }
+                before_entries.push(seg.to_string());
+            }
         } else {
             for e in &static_entries {
                 seen.insert(self.norm_key(&e.raw));
@@ -121,6 +127,7 @@ impl<'a> PathAppendFixer<'a> {
         }
         let mut after_entries = before_entries.clone();
         let mut added = Vec::new();
+        let mut pending = Vec::new();
         for d in &self.dirs_to_add {
             let trimmed = d.trim().trim_matches('"').trim();
             if trimmed.is_empty() {
@@ -128,8 +135,23 @@ impl<'a> PathAppendFixer<'a> {
             }
             let key = self.norm_key(trimmed);
             if seen.insert(key) {
-                after_entries.push(trimmed.to_string());
+                pending.push(trimmed.to_string());
                 added.push(trimmed.to_string());
+            }
+        }
+        if !pending.is_empty() {
+            if self.platform.platform_kind() == PlatformKind::Windows
+                && after_entries.last().is_some_and(|s| s.is_empty())
+            {
+                if after_entries.len() == 1 {
+                    after_entries = pending;
+                } else {
+                    let trailing = after_entries.pop().unwrap_or_default();
+                    after_entries.extend(pending);
+                    after_entries.push(trailing);
+                }
+            } else {
+                after_entries.extend(pending);
             }
         }
         Ok((before_entries, after_entries, added))

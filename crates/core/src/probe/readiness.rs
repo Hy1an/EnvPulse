@@ -173,6 +173,15 @@ where
         if file_exists_fn(&expanded) {
             return Some(expanded);
         }
+        #[cfg(windows)]
+        if expanded.extension().is_none() {
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = expanded.with_extension(ext);
+                if file_exists_fn(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
         return None;
     }
     which_fn(trimmed)
@@ -450,7 +459,9 @@ fn check_agent_credential_exists(tool_id: &str) -> (bool, String) {
                 .ok()
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
-                .map(|v| expand_path_vars(&v).join(".gemini"))
+                .map(|v| expand_path_vars(&v))
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".gemini"))
                 .unwrap_or_else(|| {
                     expand_path_vars(if cfg!(windows) {
                         r"%USERPROFILE%\.gemini"
@@ -460,12 +471,109 @@ fn check_agent_credential_exists(tool_id: &str) -> (bool, String) {
                 });
             let g1 = gemini_dir.join("oauth_creds.json");
             let g2 = gemini_dir.join("google_accounts.json");
-            if file_any_paths(&[g1, g2]) {
-                return (true, "已检测到 Google 登录凭据".to_string());
+            let g3 = gemini_dir.join("gemini-credentials.json");
+            let g4 = gemini_dir.join(".env");
+            if file_any_paths(&[g1, g2, g3, g4]) {
+                return (true, "已检测到 Gemini CLI 本地凭据/环境配置".to_string());
             }
             (false, "需完成 Google 登录或配置 GEMINI_API_KEY".to_string())
         }
         "antigravity" => (true, "由 Antigravity 客户端独立管理登录态".to_string()),
+        "copilot_cli" => {
+            if let Some(ev) = env_any(&["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
+                return (true, format!("已检测到环境变量 {ev}"));
+            }
+            let c1 = expand_dir_with_override(
+                "COPILOT_HOME",
+                r"%USERPROFILE%\.copilot",
+                "~/.copilot",
+                "config.json",
+            );
+            let c2 = expand_path_vars(if cfg!(windows) {
+                r"%APPDATA%\GitHub CLI\hosts.yml"
+            } else {
+                "~/.config/gh/hosts.yml"
+            });
+            if file_any_paths(&[c1, c2]) {
+                return (true, "已检测到 GitHub Copilot / gh 登录凭据".to_string());
+            }
+            (false, "需登录 GitHub Copilot 或配置 GH_TOKEN".to_string())
+        }
+        "qwen_code" => {
+            if let Some(ev) = env_any(&["DASHSCOPE_API_KEY", "OPENAI_API_KEY"]) {
+                return (true, format!("已检测到环境变量 {ev}"));
+            }
+            let q1 = expand_dir_with_override(
+                "QWEN_HOME",
+                r"%USERPROFILE%\.qwen",
+                "~/.qwen",
+                "settings.json",
+            );
+            let q2 =
+                expand_dir_with_override("QWEN_HOME", r"%USERPROFILE%\.qwen", "~/.qwen", ".env");
+            if file_any_paths(&[q1, q2]) {
+                return (true, "已检测到 Qwen Code 本地配置/凭据".to_string());
+            }
+            (
+                false,
+                "需登录 Qwen Code 或配置 DASHSCOPE_API_KEY".to_string(),
+            )
+        }
+        "kimi_code" => {
+            if let Some(ev) = env_any(&["KIMI_API_KEY", "MOONSHOT_API_KEY"]) {
+                return (true, format!("已检测到环境变量 {ev}"));
+            }
+            let k1 = expand_dir_with_override(
+                "KIMI_CODE_HOME",
+                r"%USERPROFILE%\.kimi",
+                "~/.kimi",
+                "config.toml",
+            );
+            let k2 = expand_dir_with_override(
+                "KIMI_CODE_HOME",
+                r"%USERPROFILE%\.kimi",
+                "~/.kimi",
+                "config.json",
+            );
+            if file_any_paths(&[k1, k2]) {
+                return (true, "已检测到 Kimi Code 本地配置/凭据".to_string());
+            }
+            (false, "需登录 Kimi Code 或配置 KIMI_API_KEY".to_string())
+        }
+        "grok_cli" => {
+            if let Some(ev) = env_any(&["XAI_API_KEY"]) {
+                return (true, format!("已检测到环境变量 {ev}"));
+            }
+            let g1 = expand_dir_with_override(
+                "GROK_HOME",
+                r"%USERPROFILE%\.grok",
+                "~/.grok",
+                "user-settings.json",
+            );
+            if file_any_paths(&[g1]) {
+                return (true, "已检测到 Grok CLI 本地配置".to_string());
+            }
+            (false, "需配置 XAI_API_KEY 或 Grok 本地配置".to_string())
+        }
+        "omp" => {
+            if let Some(ev) = env_any(&["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]) {
+                return (true, format!("已检测到环境变量 {ev}"));
+            }
+            let o1 = expand_path_vars(if cfg!(windows) {
+                r"%USERPROFILE%\.omp\agent\auth.json"
+            } else {
+                "~/.omp/agent/auth.json"
+            });
+            let o2 = expand_path_vars(if cfg!(windows) {
+                r"%USERPROFILE%\.omp\agent\models.json"
+            } else {
+                "~/.omp/agent/models.json"
+            });
+            if file_any_paths(&[o1, o2]) {
+                return (true, "已检测到 Oh My Pi 本地凭据/模型配置".to_string());
+            }
+            (false, "需在 Oh My Pi 内配置模型或 API Key".to_string())
+        }
         "deepseek_harness" => {
             if let Some(ev) = env_any(&["DEEPSEEK_API_KEY", "OPENAI_API_KEY"]) {
                 return (true, format!("已检测到环境变量 {ev}"));
@@ -474,22 +582,22 @@ fn check_agent_credential_exists(tool_id: &str) -> (bool, String) {
                 "DSH_HOME",
                 r"%USERPROFILE%\.dsh",
                 "~/.dsh",
-                r"profiles\web\.credentials.yaml",
+                "profiles/web/.credentials.yaml",
             );
             let d2 = expand_dir_with_override(
                 "DSH_HOME",
                 r"%USERPROFILE%\.dsh",
                 "~/.dsh",
-                r"profiles\web\cordis.patch.yml",
+                "profiles/web/cordis.patch.yml",
             );
             let d3 = expand_dir_with_override(
                 "DSH_HOME",
                 r"%USERPROFILE%\.dsh",
                 "~/.dsh",
-                r"profiles\desktop\.credentials.yaml",
+                "profiles/desktop/.credentials.yaml",
             );
             if file_any_paths(&[d1, d2, d3]) {
-                return (true, "已检测到 DSH Profile 凭据/配置存在".to_string());
+                return (true, "已检测到 DSH Profile 凭据/配置".to_string());
             }
             (false, "需在 DSH 中配置模型凭据".to_string())
         }
@@ -529,6 +637,16 @@ pub fn scan_readiness(
 ) -> (ReadinessReport, Vec<Finding>) {
     let plat = current_platform();
     scan_readiness_with_platform(tools, path_report, mcp_servers, agent_egress, plat.as_ref())
+}
+
+pub fn uses_ps1_shim(exe: &Path) -> bool {
+    if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+    {
+        return true;
+    }
+    exe.with_extension("ps1").is_file()
 }
 
 pub fn scan_readiness_with_platform(
@@ -580,7 +698,48 @@ pub fn scan_readiness_with_platform(
     let deps_from_ids =
         |ids: &[&str]| -> Vec<String> { ids.iter().filter_map(|id| name_of(id)).collect() };
 
-    let node_deps = deps_from_ids(&[
+    let dsh_bundled_runtime = installed_tools.iter().any(|t| {
+        if t.tool_id != "deepseek_harness" {
+            return false;
+        }
+        let Some(exe) = t.executable_path.as_ref() else {
+            return false;
+        };
+        let lower = exe.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with("deepseek harness.exe") {
+            return true;
+        }
+        let mut cur = exe.parent();
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                if dir.join("resources").join("runtime").is_dir() {
+                    return true;
+                }
+                cur = dir.parent();
+            } else {
+                break;
+            }
+        }
+        false
+    });
+
+    let is_standalone_native_exe = |t: &ToolInstance| -> bool {
+        let Some(exe) = t.executable_path.as_ref() else {
+            return false;
+        };
+        let lower = exe.to_string_lossy().to_ascii_lowercase();
+        if !lower.ends_with(".exe")
+            || lower.contains("\\npm\\")
+            || lower.contains("\\pnpm\\")
+            || lower.contains("\\node_modules\\")
+        {
+            return false;
+        }
+        std::fs::metadata(exe).is_ok_and(|m| m.len() > 2 * 1024 * 1024)
+    };
+
+    let mut node_deps = Vec::new();
+    for id in [
         "claude_code",
         "codex",
         "opencode",
@@ -590,8 +749,19 @@ pub fn scan_readiness_with_platform(
         "omp",
         "cline_cli",
         "qwen_code",
-    ]);
-    let pnpm_deps = deps_from_ids(&["deepseek_harness"]);
+    ] {
+        if id == "deepseek_harness" && dsh_bundled_runtime {
+            continue;
+        }
+        if let Some(t) = installed_tools.iter().find(|t| t.tool_id == id) {
+            if matches!(id, "claude_code" | "codex" | "opencode") && is_standalone_native_exe(t) {
+                continue;
+            }
+            node_deps.push(t.display_name.clone());
+        }
+    }
+    // DeepSeek Harness 桌面版自带内置 pnpm 与 node，仅当 MCP 显式调用 pnpm/pnpx 时才要求系统全局 pnpm
+    let pnpm_deps: Vec<String> = Vec::new();
     let py_deps = deps_from_ids(&["goose", "open_webui", "anythingllm"]);
     let uv_deps = deps_from_ids(&["goose"]);
     let git_deps = deps_from_ids(&[
@@ -908,8 +1078,26 @@ pub fn scan_readiness_with_platform(
     // 3a. PowerShell ExecutionPolicy (Windows)
     #[cfg(windows)]
     {
+        let ps_affected_tools: Vec<String> = installed_tools
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.tool_id.as_str(),
+                    "claude_code"
+                        | "codex"
+                        | "opencode"
+                        | "gemini_cli"
+                        | "pi"
+                        | "omp"
+                        | "cline_cli"
+                        | "qwen_code"
+                ) && t.executable_path.as_deref().is_some_and(uses_ps1_shim)
+            })
+            .map(|t| t.display_name.clone())
+            .collect();
         if let Some((effective, blocked, locked_by_gpo)) = ps_policy_res {
-            let ps_tier = if blocked {
+            let ps_actionable = blocked && !ps_affected_tools.is_empty();
+            let ps_tier = if ps_actionable {
                 IssueTier::ActionRequired
             } else {
                 IssueTier::Optional
@@ -917,27 +1105,28 @@ pub fn scan_readiness_with_platform(
             system_guards.push(SystemGuardItem {
                 id: "ps_execution_policy".to_string(),
                 display_name: "PowerShell 脚本执行策略".to_string(),
-                status: if blocked {
+                status: if ps_actionable {
                     SystemGuardStatus::ActionRequired
+                } else if blocked {
+                    SystemGuardStatus::Optional
                 } else {
                     SystemGuardStatus::Ok
                 },
                 issue_tier: ps_tier,
                 current_value: effective.clone(),
-                summary: if blocked {
+                summary: if ps_actionable {
                     format!(
-                        "当前策略为 {effective}，会拦截 PowerShell 中运行 npm / pnpm 全局脚本（如 claude.ps1、codex.ps1）；建议设为仅当前用户生效的 RemoteSigned"
+                        "当前策略为 {effective}，会拦截 PowerShell 中运行 npm / pnpm 全局 .ps1 脚本（受影响：{}）；建议设为仅当前用户生效的 RemoteSigned",
+                        ps_affected_tools.join("、")
+                    )
+                } else if blocked {
+                    format!(
+                        "当前策略为 {effective}（当前已安装工具未检测到 .ps1 启动脚本，暂不影响运行；后续使用 npm/pnpm 全局脚本时可设为 RemoteSigned）"
                     )
                 } else {
                     format!("当前策略为 {effective}，允许运行本地脚本与已签名远程脚本")
                 },
-                affected_tools: deps_from_ids(&[
-                    "claude_code",
-                    "codex",
-                    "opencode",
-                    "deepseek_harness",
-                    "gemini_cli",
-                ]),
+                affected_tools: ps_affected_tools,
                 can_auto_fix: blocked && !locked_by_gpo,
                 fix_kind: if blocked && !locked_by_gpo {
                     Some("ps_exec_policy".to_string())
@@ -975,6 +1164,9 @@ pub fn scan_readiness_with_platform(
             r"%USERPROFILE%\.local\bin",
             r"%USERPROFILE%\.cargo\bin",
             r"%USERPROFILE%\.bun\bin",
+            r"%USERPROFILE%\.volta\bin",
+            r"%USERPROFILE%\.deno\bin",
+            r"%LOCALAPPDATA%\mise\shims",
             r"%USERPROFILE%\go\bin",
             r"%USERPROFILE%\scoop\shims",
         ]
@@ -985,6 +1177,9 @@ pub fn scan_readiness_with_platform(
             "~/.local/share/pnpm",
             "~/.cargo/bin",
             "~/.bun/bin",
+            "~/.volta/bin",
+            "~/.deno/bin",
+            "~/.local/share/mise/shims",
             "~/go/bin",
         ]
     };
@@ -1110,17 +1305,14 @@ pub fn scan_readiness_with_platform(
                 | "cline_cli"
                 | "qwen_code"
         ) && node_bad
+            && !(t.tool_id == "deepseek_harness" && dsh_bundled_runtime)
+            && !(matches!(t.tool_id.as_str(), "claude_code" | "codex" | "opencode")
+                && is_standalone_native_exe(t))
         {
             deps_ok = false;
             reasons.push("缺少或版本过低的 Node.js (>=18)".to_string());
         }
-        let uses_ps_shim = t.executable_path.as_ref().is_some_and(|p| {
-            let lower = p.to_string_lossy().to_ascii_lowercase();
-            lower.ends_with(".ps1")
-                || lower.ends_with(".cmd")
-                || lower.contains("\\npm\\")
-                || lower.contains("\\pnpm\\")
-        });
+        let uses_ps_shim = t.executable_path.as_deref().is_some_and(uses_ps1_shim);
         if ps_blocked
             && uses_ps_shim
             && matches!(
@@ -1140,8 +1332,16 @@ pub fn scan_readiness_with_platform(
         }
 
         let mut network_ok = true;
+        let mut local_service_stopped = false;
         if let Some(eg) = agent_egress.iter().find(|a| a.tool_id == t.tool_id) {
-            if eg.route_kind == AgentRouteKind::DirectLeak
+            if eg.route_kind == AgentRouteKind::LocalModel {
+                if eg.verdict == AgentEgressVerdict::TimeoutOrFailed {
+                    // 本地模型服务（Ollama / LM Studio）仅监听 127.0.0.1，不依赖代理或外网：
+                    // 状态判定为 ServiceStopped（不报 Ready，也不设 network_ok=false 以避免误导为官方网关网络问题）
+                    local_service_stopped = true;
+                    reasons.push("本地模型服务未启动（127.0.0.1 端口无响应）".to_string());
+                }
+            } else if eg.route_kind == AgentRouteKind::DirectLeak
                 && !matches!(
                     eg.verdict,
                     AgentEgressVerdict::Allowed | AgentEgressVerdict::Offline
@@ -1164,6 +1364,8 @@ pub fn scan_readiness_with_platform(
         let (has_credentials, credential_note) = check_agent_credential_exists(&t.tool_id);
         let status = if !deps_ok || !network_ok {
             AgentReadinessKind::Blocked
+        } else if local_service_stopped {
+            AgentReadinessKind::ServiceStopped
         } else if !has_credentials {
             reasons.push(credential_note.clone());
             AgentReadinessKind::MissingCredentials

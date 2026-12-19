@@ -6,10 +6,10 @@ import {
   ChevronDown,
   ChevronRight,
   FolderOpen,
+  Layers,
   Link2,
   Package,
   Power,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { BrandIcon } from "../components/BrandIcon";
@@ -160,7 +160,7 @@ export function ToolsPage({
       {/* 全局内存多色堆叠汇总条（悬停高亮各工具占比） */}
       <div className={`${cardCls} p-4`}>
         <div className="mb-2.5 flex items-center justify-between text-xs">
-          <span className="text-[13px] font-semibold">
+          <span className="text-[15px] font-semibold">
             全局活跃内存占用分布
           </span>
           <span className="font-semibold tabular-nums">
@@ -265,38 +265,41 @@ export function ToolsPage({
       )}
 
       {/* 工具卡片网格 */}
+      {visibleTools.length === 0 ? (
+        <div className={`${cardCls} p-8 text-center text-xs ${textMuted}`}>
+          当前分类或搜索条件下未找到匹配的工具。
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         {visibleTools.map((tool) => {
           const catMap: Record<string, { label: string; cls: string }> = {
             ai_coding: {
               label: "AI 编程助手",
               cls: isDark
-                ? "bg-sky-400/15 text-sky-300"
-                : "bg-sky-50 text-sky-700",
+                ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
+                : "bg-[#3A62C4]/10 text-[#2E50A6]",
             },
             ai_agent: {
               label: "AI 智能体",
               cls: isDark
-                ? "bg-violet-400/15 text-violet-300"
-                : "bg-violet-50 text-violet-700",
+                ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
+                : "bg-[#3A62C4]/10 text-[#2E50A6]",
             },
             ai_gateway: {
               label: "模型网关",
               cls: isDark
-                ? "bg-emerald-400/15 text-emerald-300"
-                : "bg-emerald-50 text-emerald-700",
+                ? "bg-[#30CCA4]/14 text-[#73DEC0]"
+                : "bg-[#1F9E78]/10 text-[#187A5C]",
             },
             local_model: {
               label: "本地推理",
-              cls: isDark
-                ? "bg-indigo-400/15 text-indigo-300"
-                : "bg-indigo-50 text-indigo-700",
+              cls: `${subtleCls} ${textSecondary}`,
             },
             network_tool: {
               label: "网络代理",
               cls: isDark
-                ? "bg-cyan-400/15 text-cyan-300"
-                : "bg-cyan-50 text-cyan-700",
+                ? "bg-[#30CCA4]/14 text-[#73DEC0]"
+                : "bg-[#1F9E78]/10 text-[#187A5C]",
             },
             runtime: {
               label: "基础环境",
@@ -415,7 +418,7 @@ export function ToolsPage({
 
               <div className={`mt-3 space-y-2 rounded-lg p-3 text-xs ${subtleCls}`}>
                 <div className="flex items-center gap-2.5">
-                  <span className={`w-14 shrink-0 text-[11px] ${textMuted}`}>
+                  <span className={`w-14 shrink-0 text-xs ${textMuted}`}>
                     磁盘占用
                   </span>
                   <div className="flex-1">
@@ -435,12 +438,12 @@ export function ToolsPage({
                 </div>
 
                 <div className="flex items-center gap-2.5">
-                  <span className={`w-14 shrink-0 text-[11px] ${textMuted}`}>
+                  <span className={`w-14 shrink-0 text-xs ${textMuted}`}>
                     内存占用
                   </span>
                   <div
                     className={`h-1.5 flex-1 overflow-hidden rounded-full ${
-                      isDark ? "bg-[#131316]" : "bg-zinc-200"
+                      isDark ? "bg-[#15181E]" : "bg-zinc-200"
                     }`}
                   >
                     <div
@@ -478,7 +481,7 @@ export function ToolsPage({
                       <button
                         type="button"
                         onClick={() => onNavigatePage("mcp_skills")}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${ghostBtnCls}`}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition ${ghostBtnCls}`}
                       >
                         <Link2 className="h-3 w-3" />
                         <span>管理 MCP</span>
@@ -488,9 +491,9 @@ export function ToolsPage({
                       <button
                         type="button"
                         onClick={() => onNavigatePage("mcp_skills")}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${ghostBtnCls}`}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition ${ghostBtnCls}`}
                       >
-                        <Sparkles className="h-3 w-3" />
+                        <Layers className="h-3 w-3" />
                         <span>管理 Skills</span>
                       </button>
                     )}
@@ -503,7 +506,7 @@ export function ToolsPage({
                       <button
                         type="button"
                         onClick={() => onNavigatePage("plugins")}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${ghostBtnCls}`}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition ${ghostBtnCls}`}
                       >
                         <Package className="h-3 w-3" />
                         <span>管理插件</span>
@@ -513,7 +516,7 @@ export function ToolsPage({
                       <button
                         type="button"
                         onClick={() => onNavigatePage("caches")}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${ghostBtnCls}`}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition ${ghostBtnCls}`}
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>清理缓存</span>
@@ -625,7 +628,7 @@ export function ToolsPage({
                                     </span>
                                     {proc.is_mcp_child && (
                                       <span
-                                        className={`rounded px-1 text-[10px] font-semibold ${
+                                        className={`rounded px-1 text-[12px] font-semibold ${
                                           isDark
                                             ? "bg-white/[0.06] text-zinc-300"
                                             : "bg-zinc-200 text-zinc-700"
@@ -661,7 +664,11 @@ export function ToolsPage({
                                         hasChildren: hasDescendants,
                                       });
                                     }}
-                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-red-400 opacity-60 transition group-hover:opacity-100 hover:bg-red-400/15"
+                                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-semibold opacity-70 transition group-hover:opacity-100 ${
+                                      isDark
+                                        ? "text-rose-300 hover:bg-rose-400/15"
+                                        : "text-rose-600 hover:bg-rose-500/10"
+                                    }`}
                                     title={`结束进程 ${proc.name} (PID ${proc.pid})`}
                                   >
                                     <Power className="h-3 w-3" />
@@ -689,7 +696,7 @@ export function ToolsPage({
                           .map((root) => renderNode(root, 0, new Set()));
                       })()}
                       {roots.length > 8 && (
-                        <div className={`text-[11px] ${textMuted}`}>
+                        <div className={`text-xs ${textMuted}`}>
                           ... 另有 {roots.length - 8} 个主进程实例
                         </div>
                       )}
@@ -701,6 +708,7 @@ export function ToolsPage({
           );
         })}
       </div>
+      )}
 
       {/* 结束进程确认弹窗（Radix Dialog） */}
       <AppModal
@@ -718,7 +726,7 @@ export function ToolsPage({
                 <AlertTriangle className="h-4.5 w-4.5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold">确认强制终止进程</h3>
+                <h3 className="text-[15px] font-semibold">确认强制终止进程</h3>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
                   将校验 PID 与进程名一致后强制终止：{" "}
                   <span className="font-mono font-semibold">
@@ -735,7 +743,7 @@ export function ToolsPage({
 
             {killTarget.cmd && (
               <div
-                className={`max-h-24 select-text overflow-y-auto rounded-lg border p-2.5 font-mono text-[11px] break-all ${
+                className={`max-h-24 select-text overflow-y-auto rounded-lg border p-2.5 font-mono text-xs break-all ${
                   isDark
                     ? "border-white/[0.07] bg-[#09090B] text-zinc-300"
                     : "border-zinc-200 bg-zinc-50 text-zinc-800"

@@ -20,13 +20,12 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
   Square,
+  Stethoscope,
   Sun,
   Terminal,
   X,
 } from "lucide-react";
-import appIcon from "./assets/icon.png";
 import {
   AppModal,
   badgeToneCls,
@@ -50,11 +49,13 @@ import type {
   WebRtcLeakStatus,
 } from "./types";
 import {
+  describeSystemProxy,
   formatBytes,
   formatSeconds,
   gatherWebRtcCandidates,
   getFindingImpact,
   getFindingTier,
+  isUnknownCountryCode,
   maskPath,
   maskPublicIp,
 } from "./utils";
@@ -71,7 +72,7 @@ type MainPage =
   | "snapshots"
   | "settings";
 
-const DEFAULT_SETTINGS: AppSettings = {
+export const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
   privacyMask: false,
   autoScanOnLaunch: true,
@@ -80,11 +81,23 @@ const DEFAULT_SETTINGS: AppSettings = {
   customIpProviders: [],
   customProxyPort: "",
   probeTimeoutMs: 1800,
+  byokProtocol: "openai_chat",
   byokBaseUrl: "https://api.openai.com/v1",
   byokModel: "gpt-4o-mini",
   ignoredRuleCodes: [],
   snapshotRetention: 30,
 };
+
+function sortFindings(list: Finding[]): Finding[] {
+  const sevRank = (s: Finding["severity"]) =>
+    s === "Blocker" ? 0 : s === "Warning" ? 1 : 2;
+  return [...list].sort((a, b) => {
+    const ta = getFindingTier(a) === "action_required" ? 0 : 1;
+    const tb = getFindingTier(b) === "action_required" ? 0 : 1;
+    if (ta !== tb) return ta - tb;
+    return sevRank(a.severity) - sevRank(b.severity);
+  });
+}
 
 function loadSettings(): AppSettings {
   try {
@@ -94,6 +107,106 @@ function loadSettings(): AppSettings {
   } catch {
     return DEFAULT_SETTINGS;
   }
+}
+
+function EnvPulseBrandMark({ isDark }: { isDark: boolean }) {
+  const teal = isDark ? "#30CCA4" : "#22A885";
+  const cobalt = isDark ? "#5A84EB" : "#3A62C4";
+  const core = isDark ? "#F5F7FA" : "#141926";
+  const cursor = isDark ? "#42E0B3" : "#1F9E78";
+  return (
+    <svg
+      viewBox="0 0 120 120"
+      fill="none"
+      aria-hidden="true"
+      className="pointer-events-none h-6 w-6 shrink-0"
+    >
+      <defs>
+        <mask id="envpulse-brand-mask">
+          <rect x="0" y="0" width="120" height="120" fill="#FFFFFF" />
+          <rect
+            x="40"
+            y="40"
+            width="40"
+            height="40"
+            rx="11"
+            transform="rotate(45 60 60)"
+            fill="#000000"
+            stroke="#000000"
+            strokeWidth="14.4"
+          />
+        </mask>
+        <linearGradient
+          id="envpulse-brand-v"
+          x1="60"
+          y1="13"
+          x2="60"
+          y2="107"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor={teal} />
+          <stop offset="100%" stopColor={cobalt} />
+        </linearGradient>
+        <linearGradient
+          id="envpulse-brand-h"
+          x1="13"
+          y1="60"
+          x2="107"
+          y2="60"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor={cobalt} />
+          <stop offset="100%" stopColor={teal} />
+        </linearGradient>
+      </defs>
+      <g mask="url(#envpulse-brand-mask)">
+        <rect
+          x="44"
+          y="13"
+          width="32"
+          height="94"
+          rx="16"
+          stroke="url(#envpulse-brand-v)"
+          strokeWidth="9.2"
+        />
+        <rect
+          x="13"
+          y="44"
+          width="94"
+          height="32"
+          rx="16"
+          stroke="url(#envpulse-brand-h)"
+          strokeWidth="9.2"
+        />
+      </g>
+      <rect
+        x="40"
+        y="40"
+        width="40"
+        height="40"
+        rx="11"
+        transform="rotate(45 60 60)"
+        stroke={core}
+        strokeWidth="9.2"
+      />
+      <path
+        d="M50.5 53.5L57.5 59.5L50.5 65.5"
+        stroke={core}
+        strokeWidth="4.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <line
+        x1="60.2"
+        y1="65.2"
+        x2="69"
+        y2="65.2"
+        stroke={cursor}
+        strokeWidth="4.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
 export default function App() {
@@ -106,11 +219,17 @@ export default function App() {
 
   const [report, setReport] = useState<FullScanReport | null>(null);
   const [scanning, setScanning] = useState(false);
+  const scanningRef = useRef(false);
+  const queuedRescanOfflineRef = useRef<boolean | null>(null);
   const [networkRefreshing, setNetworkRefreshing] = useState(false);
   const [webrtcChecking, setWebrtcChecking] = useState(false);
   const scanEpochRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [findingTierFilter, setFindingTierFilter] = useState<
+    "all" | "action_required" | "optional"
+  >("all");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [expandedFindings, setExpandedFindings] = useState<Set<string>>(
     () => new Set(),
@@ -119,8 +238,38 @@ export default function App() {
   const [userErrorLog, setUserErrorLog] = useState("");
   const [generatedPrompt, setGeneratedPrompt] = useState("");
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
 
   const appWindow = useMemo(() => getCurrentWindow(), []);
+
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [page]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    const syncMax = () => {
+      void appWindow
+        .isMaximized()
+        .then(setIsMaximized)
+        .catch(() => {});
+    };
+    syncMax();
+    void appWindow
+      .onResized(() => {
+        syncMax();
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [appWindow]);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -173,21 +322,32 @@ export default function App() {
   );
 
   const handleWebRtcEvaluated = useCallback(
-    (webrtc: WebRtcLeakStatus, finding: Finding | null) => {
+    (
+      webrtc: WebRtcLeakStatus,
+      finding: Finding | null,
+      binding: { scanId: string; refreshId: string | null },
+    ) => {
       setReport((prev) => {
         if (!prev) return prev;
         if (prev.offline_mode && webrtc.kind !== "offline") {
           return prev;
         }
+        if (prev.snapshot.scan_id !== binding.scanId) {
+          return prev;
+        }
+        if ((prev.snapshot.network_refresh_id ?? null) !== binding.refreshId) {
+          return prev;
+        }
         const withoutOld = prev.snapshot.findings.filter(
           (f) => f.rule_code !== "NET_WEBRTC_LEAK",
         );
-        const nextFindings = finding ? [finding, ...withoutOld] : withoutOld;
-        const prevLeak = prev.snapshot.network.leak_report ?? {
-          ipv6: { kind: "ipv6_disabled" as const },
-          dns: { kind: "offline" as const },
-          webrtc: { kind: "unchecked" as const },
-        };
+        const nextFindings = sortFindings(
+          finding ? [finding, ...withoutOld] : withoutOld,
+        );
+        const prevLeak = prev.snapshot.network.leak_report;
+        if (!prevLeak) {
+          return prev;
+        }
         return {
           ...prev,
           snapshot: {
@@ -207,30 +367,38 @@ export default function App() {
     [],
   );
 
-  // 全盘体检与刷新网络后均由 App.tsx 统一调度一次 WebRTC 检测并同步落盘（epoch 门控防竞态）
+  // 全盘体检与刷新网络后均由 App.tsx 统一调度一次 WebRTC 检测并绑定发起扫描/刷新（epoch + scan_id + refresh_id 双重门控防竞态）
   const evaluateWebRtcForNetwork = useCallback(
     async (
       net: FullScanReport["snapshot"]["network"],
       offlineMode: boolean,
       epoch: number,
+      binding: { scanId: string; refreshId: string | null; patchHistory: boolean },
     ) => {
       if (offlineMode || epoch !== scanEpochRef.current) return;
       setWebrtcChecking(true);
       try {
-        const candidates = await gatherWebRtcCandidates();
+        const { candidates, outcome } = await gatherWebRtcCandidates();
         if (epoch !== scanEpochRef.current) return;
         const effective = net.proxy_ip ?? net.direct_ip;
         const payload = await invoke<{
           webrtc: WebRtcLeakStatus;
           finding: Finding | null;
+          applied?: boolean;
         }>("evaluate_webrtc_candidates", {
-          candidates,
+          candidates: candidates.filter((candidate) => candidate.candidate_type === "srflx"),
+          outcome,
           proxyIpv4: effective?.ip ?? null,
           proxyCountry: effective?.country_code ?? null,
           offline: offlineMode,
+          binding: {
+            expected_scan_id: binding.scanId,
+            expected_refresh_id: binding.refreshId,
+            patch_history: binding.patchHistory,
+          },
         });
-        if (epoch !== scanEpochRef.current) return;
-        handleWebRtcEvaluated(payload.webrtc, payload.finding);
+        if (epoch !== scanEpochRef.current || payload.applied === false) return;
+        handleWebRtcEvaluated(payload.webrtc, payload.finding, binding);
       } catch {
         // ignore webview stun failures
       } finally {
@@ -244,29 +412,56 @@ export default function App() {
 
   const runScan = useCallback(
     async (offlineMode: boolean) => {
-      if (scanning) return;
+      if (scanningRef.current) {
+        // 若已有扫描正在进行（如启动扫描），保留最后一次变更后重扫请求，绝不静默丢弃
+        queuedRescanOfflineRef.current = offlineMode;
+        return;
+      }
+      scanningRef.current = true;
       const epoch = ++scanEpochRef.current;
       setWebrtcChecking(false);
       setScanning(true);
       setError(null);
+      let nextOffline: boolean | null = offlineMode;
       try {
-        const res = await invoke<FullScanReport>("scan_environment", {
-          ...buildNetworkArgs(offlineMode),
-          sharedSkillsDir: settings.sharedSkillsDir?.trim() || null,
-        });
-        setReport(res);
-        void evaluateWebRtcForNetwork(res.snapshot.network, res.offline_mode, epoch);
+        while (nextOffline !== null) {
+          const curOffline = nextOffline;
+          nextOffline = null;
+          const res = await invoke<FullScanReport>("scan_environment", {
+            ...buildNetworkArgs(curOffline),
+            sharedSkillsDir: settings.sharedSkillsDir?.trim() || null,
+          });
+          setReport(res);
+          const pending = queuedRescanOfflineRef.current;
+          queuedRescanOfflineRef.current = null;
+          if (pending !== null) {
+            nextOffline = pending;
+          } else {
+            void evaluateWebRtcForNetwork(
+              res.snapshot.network,
+              res.offline_mode,
+              epoch,
+              {
+                scanId: res.snapshot.scan_id,
+                refreshId: res.snapshot.network_refresh_id ?? null,
+                patchHistory: true,
+              },
+            );
+          }
+        }
       } catch (e) {
+        queuedRescanOfflineRef.current = null;
         setError(String(e));
       } finally {
+        scanningRef.current = false;
         setScanning(false);
       }
     },
-    [scanning, buildNetworkArgs, settings.sharedSkillsDir, evaluateWebRtcForNetwork],
+    [buildNetworkArgs, settings.sharedSkillsDir, evaluateWebRtcForNetwork],
   );
 
   const refreshNetworkOnly = useCallback(async () => {
-    if (networkRefreshing || scanning) return;
+    if (networkRefreshing || scanningRef.current) return;
     const epoch = ++scanEpochRef.current;
     setWebrtcChecking(false);
     setNetworkRefreshing(true);
@@ -276,23 +471,61 @@ export default function App() {
         "scan_network_only",
         buildNetworkArgs(settings.offline),
       );
+      if (epoch !== scanEpochRef.current) return;
+      if (
+        !settings.offline &&
+        payload.scan_id &&
+        payload.persisted === false
+      ) {
+        return;
+      }
       setReport((prev) => {
         if (!prev) return prev;
+        if (payload.scan_id && prev.snapshot.scan_id !== payload.scan_id) {
+          return prev;
+        }
+        const hasReadiness = Array.isArray(payload.readiness_findings);
         const nonNet = prev.snapshot.findings.filter(
-          (f) => !f.rule_code.startsWith("NET_"),
+          (f) =>
+            !f.rule_code.startsWith("NET_") &&
+            (!hasReadiness || !f.rule_code.startsWith("READINESS_")),
         );
+        const merged = sortFindings([
+          ...payload.findings,
+          ...(payload.readiness_findings ?? []),
+          ...nonNet,
+        ]);
         return {
           ...prev,
           offline_mode: settings.offline,
+          readiness_report: payload.readiness_report ?? prev.readiness_report,
           egress_lookup_links: payload.egress_lookup_links,
           snapshot: {
             ...prev.snapshot,
+            network_refresh_id:
+              payload.network_refresh_id ?? prev.snapshot.network_refresh_id,
             network: payload.network,
-            findings: [...payload.findings, ...nonNet],
+            findings: merged,
           },
         };
       });
-      await evaluateWebRtcForNetwork(payload.network, settings.offline, epoch);
+      if (
+        !settings.offline &&
+        payload.persisted !== false &&
+        payload.scan_id &&
+        payload.network_refresh_id
+      ) {
+        await evaluateWebRtcForNetwork(
+          payload.network,
+          settings.offline,
+          epoch,
+          {
+            scanId: payload.scan_id,
+            refreshId: payload.network_refresh_id,
+            patchHistory: false,
+          },
+        );
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -300,7 +533,6 @@ export default function App() {
     }
   }, [
     networkRefreshing,
-    scanning,
     settings.offline,
     buildNetworkArgs,
     evaluateWebRtcForNetwork,
@@ -333,17 +565,7 @@ export default function App() {
       ).catch(() => null);
       if (cached) {
         setReport(cached);
-        const ageMs = Date.now() - cached.snapshot.scanned_at_epoch_ms;
-        const missingNetwork =
-          !settings.offline &&
-          (cached.offline_mode ||
-            !cached.readiness_report ||
-            !cached.snapshot.network.agent_egress ||
-            !cached.snapshot.network.leak_report ||
-            (!cached.snapshot.network.direct_ip &&
-              !cached.snapshot.network.proxy_ip &&
-              cached.snapshot.network.endpoints.length === 0));
-        if (settings.autoScanOnLaunch && (missingNetwork || ageMs > 5 * 60 * 1000)) {
+        if (settings.autoScanOnLaunch) {
           await runScan(settings.offline);
         }
       } else if (settings.autoScanOnLaunch) {
@@ -371,21 +593,20 @@ export default function App() {
   }, [page]);
 
   const cardCls = isDark
-    ? "bg-[#131316] border border-white/[0.07] rounded-xl"
-    : "bg-white border border-zinc-200/70 rounded-xl";
-  const subtleCls = isDark ? "bg-[#1A1A1F]" : "bg-zinc-100";
+    ? "bg-[#15181E] border border-white/[0.06] rounded-xl"
+    : "bg-white border border-zinc-200/65 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
+  const subtleCls = isDark ? "bg-[#1C2028]" : "bg-[#F1F3F6]";
   const dividerCls = isDark
     ? "border-white/[0.06] divide-white/[0.06]"
-    : "border-zinc-200/70 divide-zinc-200/70";
-  const textPrimary = isDark ? "text-zinc-100" : "text-zinc-950";
+    : "border-zinc-200/65 divide-zinc-200/65";
   const textSecondary = isDark ? "text-zinc-300" : "text-zinc-700";
-  const textMuted = isDark ? "text-zinc-400" : "text-zinc-600";
+  const textMuted = isDark ? "text-zinc-400" : "text-zinc-500";
   const ghostBtnCls = isDark
-    ? "border border-white/[0.07] bg-[#131316] text-zinc-200 hover:bg-[#1A1A1F] hover:border-white/[0.16]"
-    : "border border-zinc-200/80 bg-white text-zinc-800 hover:bg-zinc-100";
+    ? "border border-white/[0.08] bg-[#15181E] text-zinc-200 hover:bg-[#1C2028] hover:border-white/[0.15]"
+    : "border border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950";
   const primaryBtnCls = isDark
-    ? "bg-zinc-50 text-zinc-950 hover:bg-zinc-200"
-    : "bg-zinc-900 text-zinc-50 hover:bg-zinc-800";
+    ? "bg-zinc-100 text-zinc-950 hover:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.3)]"
+    : "bg-zinc-900 text-white hover:bg-zinc-800 shadow-[0_1px_2px_rgba(15,23,42,0.16)]";
 
   const q = search.trim().toLowerCase();
 
@@ -479,6 +700,54 @@ export default function App() {
     [activeFindings],
   );
 
+  const visibleOverviewFindings = useMemo(() => {
+    if (findingTierFilter === "all") return filteredFindings;
+    return filteredFindings.filter(
+      (f) => getFindingTier(f) === findingTierFilter,
+    );
+  }, [filteredFindings, findingTierFilter]);
+
+  const pageIssueCounts = useMemo(() => {
+    const counts: Partial<Record<MainPage, number>> = {};
+    for (const f of actionRequiredFindings) {
+      const target: MainPage = f.rule_code.startsWith("READINESS_")
+        ? "readiness"
+        : f.rule_code.startsWith("NET_")
+          ? "network"
+          : f.rule_code.startsWith("PATH_")
+            ? "path_env"
+            : f.rule_code.startsWith("PLUGIN_")
+              ? "plugins"
+              : f.rule_code.startsWith("MCP_") || f.rule_code.startsWith("SKILL_")
+                ? "mcp_skills"
+                : f.rule_code.startsWith("CACHE_")
+                  ? "caches"
+                  : "tools";
+      counts[target] = (counts[target] ?? 0) + 1;
+    }
+    return counts;
+  }, [actionRequiredFindings]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (
+        e.key === "F5" ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r")
+      ) {
+        e.preventDefault();
+        void runScan(settings.offline);
+      } else if (e.key === "Escape" && search.trim().length > 0) {
+        setSearch("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [runScan, settings.offline, search]);
+
   const pageTitle: Record<MainPage, string> = {
     overview: "概览",
     readiness: "运行依赖",
@@ -551,100 +820,141 @@ export default function App() {
     <div
       className={`flex h-screen select-none overflow-hidden border ${
         isDark
-          ? "border-white/[0.07] bg-[#0B0B0D] text-zinc-100"
-          : "border-zinc-200/80 bg-[#FAFAFA] text-zinc-950"
+          ? "border-white/[0.07] bg-[#0E1014] text-zinc-100"
+          : "border-zinc-200/80 bg-[#F6F7F9] text-zinc-950"
       }`}
     >
       {/* 左侧导航栏 */}
       <aside
-        className={`flex w-56 shrink-0 flex-col justify-between border-r ${dividerCls} ${
-          isDark ? "bg-[#0E0E11]" : "bg-zinc-100/80"
+        className={`flex h-full min-h-0 w-56 shrink-0 flex-col border-r ${dividerCls} ${
+          isDark ? "bg-[#111318]" : "bg-[#EFF1F5]"
         }`}
       >
-        <div>
-          <div
-            data-tauri-drag-region
-            className={`flex h-13 items-center gap-3 border-b px-4 ${dividerCls}`}
-          >
-            <img
-              src={appIcon}
-              alt="logo"
-              className="pointer-events-none h-8 w-8 rounded-lg"
-            />
-            <div className="pointer-events-none leading-tight">
-              <div className="text-[15px] font-semibold">EnvPulse</div>
-              <div className={`text-xs ${textMuted}`}>AI 环境管家 · v0.1.0</div>
+        <div
+          data-tauri-drag-region
+          className={`flex h-13 shrink-0 items-center gap-2.5 border-b px-4 ${dividerCls}`}
+        >
+          <EnvPulseBrandMark isDark={isDark} />
+          <div className="pointer-events-none leading-tight">
+            <div className="text-[15px] font-semibold tracking-[-0.02em]">
+              EnvPulse
             </div>
+            <div className={`text-xs ${textMuted}`}>AI 环境管家</div>
           </div>
+        </div>
 
-          <div className="space-y-4 px-2.5 py-3">
+        <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
             {/* 顶部独立一级入口：概览 */}
             <button
               type="button"
               onClick={() => setPage("overview")}
-              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[13.5px] transition ${
+              className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition ${
                 page === "overview"
                   ? isDark
-                    ? "border-white/[0.07] bg-[#1A1A1F] font-semibold text-zinc-100"
-                    : "border-zinc-200/80 bg-white font-semibold text-zinc-950"
+                    ? "bg-white/[0.07] font-semibold text-zinc-100"
+                    : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
                   : isDark
-                    ? "border-transparent font-normal text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                    : "border-transparent font-normal text-zinc-600 hover:bg-zinc-900/[0.04] hover:text-zinc-900"
+                    ? "font-normal text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                    : "font-normal text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900"
               }`}
             >
+              {page === "overview" && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
+                    isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                  }`}
+                />
+              )}
               <span className="flex items-center gap-2.5 truncate">
                 <Activity
-                  className={`h-[18px] w-[18px] shrink-0 ${
-                    page === "overview" ? textPrimary : textMuted
+                  className={`h-[17px] w-[17px] shrink-0 ${
+                    page === "overview"
+                      ? isDark
+                        ? "text-[#7AA0F5]"
+                        : "text-[#3A62C4]"
+                      : textMuted
                   }`}
                 />
                 <span className="truncate">概览</span>
               </span>
+              {actionRequiredFindings.length > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[12px] font-semibold tabular-nums ${badgeToneCls(
+                    blockers > 0 ? "danger" : "warn",
+                    isDark,
+                  )}`}
+                >
+                  {actionRequiredFindings.length}
+                </span>
+              )}
             </button>
 
             {navGroups.map((group) => (
-              <div key={group.title} className="space-y-1">
+              <div key={group.title} className="space-y-0.5">
                 <div
-                  className={`px-2.5 pb-1 text-xs font-semibold ${textMuted}`}
+                  className={`px-2.5 pb-1 text-xs font-semibold tracking-[0.02em] ${textMuted}`}
                 >
                   {group.title}
                 </div>
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = page === item.id;
+                  const badgeCount = pageIssueCounts[item.id] ?? 0;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setPage(item.id)}
-                      className={`flex w-full items-center rounded-lg border px-3 py-2 text-left text-[13.5px] transition ${
+                      className={`relative flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition ${
                         active
                           ? isDark
-                            ? "border-white/[0.07] bg-[#1A1A1F] font-semibold text-zinc-100"
-                            : "border-zinc-200/80 bg-white font-semibold text-zinc-950"
+                            ? "bg-white/[0.07] font-semibold text-zinc-100"
+                            : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
                           : isDark
-                            ? "border-transparent font-normal text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                            : "border-transparent font-normal text-zinc-600 hover:bg-zinc-900/[0.04] hover:text-zinc-900"
+                            ? "font-normal text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                            : "font-normal text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900"
                       }`}
                     >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
+                            isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                          }`}
+                        />
+                      )}
                       <span className="flex items-center gap-2.5 truncate">
                         <Icon
-                          className={`h-[18px] w-[18px] shrink-0 ${
-                            active ? textPrimary : textMuted
+                          className={`h-[17px] w-[17px] shrink-0 ${
+                            active
+                              ? isDark
+                                ? "text-[#7AA0F5]"
+                                : "text-[#3A62C4]"
+                              : textMuted
                           }`}
                         />
                         <span className="truncate">{item.label}</span>
                       </span>
+                      {badgeCount > 0 && (
+                        <span
+                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[12px] font-semibold tabular-nums ${badgeToneCls(
+                            "warn",
+                            isDark,
+                          )}`}
+                        >
+                          {badgeCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             ))}
-          </div>
-        </div>
+        </nav>
 
         {/* 左下角：快照回滚 + 设置 */}
-        <div className={`space-y-1 border-t p-2.5 ${dividerCls}`}>
+        <div className={`shrink-0 space-y-0.5 border-t p-2.5 ${dividerCls}`}>
           {(
             [
               { id: "snapshots" as MainPage, label: "快照回滚", icon: History },
@@ -658,18 +968,43 @@ export default function App() {
                 key={nav.id}
                 type="button"
                 onClick={() => setPage(nav.id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-[13.5px] transition ${
+                className={`relative flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
                   active
                     ? isDark
-                      ? "border-white/[0.07] bg-[#1A1A1F] font-semibold text-zinc-100"
-                      : "border-zinc-200/80 bg-white font-semibold text-zinc-950"
+                      ? "bg-white/[0.07] font-semibold text-zinc-100"
+                      : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
                     : isDark
-                      ? "border-transparent text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                      : "border-transparent text-zinc-600 hover:bg-zinc-900/[0.04] hover:text-zinc-900"
+                      ? "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                      : "text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900"
                 }`}
               >
-                <Icon className="h-[18px] w-[18px] shrink-0" />
-                <span>{nav.label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
+                      isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                    }`}
+                  />
+                )}
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className={`h-[17px] w-[17px] shrink-0 ${
+                      active
+                        ? isDark
+                          ? "text-[#7AA0F5]"
+                          : "text-[#3A62C4]"
+                        : textMuted
+                    }`}
+                  />
+                  <span>{nav.label}</span>
+                </span>
+                {nav.id === "settings" && (
+                  <span
+                    className={`font-mono text-xs font-normal tabular-nums ${textMuted}`}
+                  >
+                    v0.1.0
+                  </span>
+                )}
               </button>
             );
           })}
@@ -683,14 +1018,14 @@ export default function App() {
         >
           <div
             data-tauri-drag-region
-            className="flex min-w-0 flex-1 items-center gap-2.5 py-2"
+            className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden py-2"
           >
-            <h1 className="pointer-events-none text-[15px] font-semibold">
+            <h1 className="pointer-events-none shrink-0 whitespace-nowrap text-base font-semibold">
               {pageTitle[page]}
             </h1>
             {page === "overview" && snap && (
               <span
-                className={`pointer-events-none rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                className={`pointer-events-none shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                   isDark
                     ? "bg-white/[0.07] text-zinc-300"
                     : "bg-zinc-900/[0.07] text-zinc-700"
@@ -699,45 +1034,85 @@ export default function App() {
                 {formatSeconds(snap.duration_ms)}
               </span>
             )}
+            {(settings.offline || report?.offline_mode) && (
+              <button
+                type="button"
+                onClick={() => setPage("settings")}
+                title={
+                  settings.offline
+                    ? "当前处于仅本地离线扫描模式，点击前往设置调整"
+                    : "当前展示的是离线模式缓存结果，点击重新体检或前往设置调整"
+                }
+                className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold transition ${badgeToneCls(
+                  "warn",
+                  isDark,
+                )}`}
+              >
+                {settings.offline ? "离线模式" : "离线缓存"}
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <div className="relative">
               <Search
-                className={`pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 ${textMuted}`}
+                className={`pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 ${textMuted}`}
               />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索工具、MCP、问题..."
-                className={`w-48 rounded-lg border py-1.5 pr-2.5 pl-8 text-xs outline-none transition ${
+                className={`w-36 rounded-lg border py-1.5 pr-7 pl-8 text-xs outline-none transition md:w-48 lg:w-60 lg:pr-16 xl:w-64 ${
                   isDark
-                    ? "border-white/[0.07] bg-[#131316] text-zinc-100 placeholder:text-zinc-500 focus:border-white/[0.20]"
-                    : "border-zinc-200/80 bg-white text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400"
+                    ? "border-white/[0.07] bg-[#15181E] text-zinc-100 placeholder:text-zinc-500 focus:border-[#5A84EB]/70"
+                    : "border-zinc-200/80 bg-white text-zinc-900 placeholder:text-zinc-400 focus:border-[#3A62C4]/70"
                 }`}
               />
+              {search.trim().length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className={`absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 ${textMuted} hover:opacity-80`}
+                  title="清空搜索 (Esc)"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <span
+                  className={`pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none lg:inline-block ${
+                    isDark ? "bg-white/[0.06] text-zinc-400" : "bg-zinc-100 text-zinc-500"
+                  }`}
+                >
+                  Ctrl+K
+                </span>
+              )}
             </div>
 
             <button
               type="button"
               onClick={openEmergency}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${ghostBtnCls}`}
+              title="AI 急诊室 · 脱敏排错 Prompt"
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${ghostBtnCls}`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>AI 急诊室</span>
+              <Stethoscope className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden lg:inline">AI 急诊室</span>
             </button>
 
             <button
               type="button"
               disabled={scanning || networkRefreshing}
               onClick={() => runScan(settings.offline)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${primaryBtnCls}`}
+              title={scanning ? "体检中..." : "重新体检 (F5)"}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${primaryBtnCls}`}
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 shrink-0 ${scanning ? "animate-spin" : ""}`}
               />
-              <span>{scanning ? "体检中..." : "重新体检"}</span>
+              <span className="hidden md:inline">
+                {scanning ? "体检中..." : "重新体检"}
+              </span>
             </button>
 
             <button
@@ -780,15 +1155,47 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => appWindow.toggleMaximize()}
+                onClick={async () => {
+                  await appWindow.toggleMaximize();
+                  const maxState = await appWindow
+                    .isMaximized()
+                    .catch(() => false);
+                  setIsMaximized(maxState);
+                }}
                 className={`rounded-md p-1.5 transition ${
                   isDark
                     ? "text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
                     : "text-zinc-500 hover:bg-zinc-900/[0.06] hover:text-zinc-900"
                 }`}
-                title="最大化"
+                title={isMaximized ? "还原" : "最大化"}
               >
-                <Square className="h-3 w-3" />
+                {isMaximized ? (
+                  <svg
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    aria-hidden="true"
+                    className="h-3 w-3"
+                  >
+                    <path
+                      d="M4 3V1.5H10.5V8H9"
+                      stroke="currentColor"
+                      strokeWidth="1.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <rect
+                      x="1.5"
+                      y="3.5"
+                      width="7"
+                      height="7"
+                      rx="0.8"
+                      stroke="currentColor"
+                      strokeWidth="1.2"
+                    />
+                  </svg>
+                ) : (
+                  <Square className="h-3 w-3" />
+                )}
               </button>
               <button
                 type="button"
@@ -806,7 +1213,10 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-5">
+        <main
+          ref={mainRef}
+          className="flex-1 overflow-y-auto p-5 [scrollbar-gutter:stable]"
+        >
           <div className="mx-auto w-full max-w-[1200px]">
           {error && (
             <div className="mb-4">
@@ -837,7 +1247,9 @@ export default function App() {
             <SettingsPage
               settings={settings}
               onUpdateSettings={updateSettings}
+              onResetSettings={() => updateSettings(DEFAULT_SETTINGS)}
               onReloadScan={() => runScan(settings.offline)}
+              onOpenUrl={(url) => void openUrl(url)}
               isDark={isDark}
               cardCls={cardCls}
               subtleCls={subtleCls}
@@ -871,7 +1283,7 @@ export default function App() {
             <>
               {page === "overview" && (
                 <div className="space-y-4">
-                  {/* 总览顶部单行状态摘要（无 ActionRequired 显平稳绿，有则直接点名最优先 1 项与快捷跳转） */}
+                  {/* 总览统一健康概览卡（合并核心健康度、计数筛选与最优先跳转） */}
                   {(() => {
                     const topAction = actionRequiredFindings[0] ?? null;
                     const topTarget: MainPage = topAction
@@ -892,35 +1304,111 @@ export default function App() {
                       : "overview";
 
                     return (
-                      <div
-                        className={`${cardCls} flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs`}
-                      >
-                        {topAction ? (
-                          <>
-                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <div className={`${cardCls} overflow-hidden`}>
+                        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+                          <div className="flex items-center gap-3.5">
+                            <StatusRing
+                              scanning={scanning}
+                              blockers={blockers}
+                              warnings={
+                                actionRequiredFindings.filter(
+                                  (f) => f.severity === "Warning",
+                                ).length
+                              }
+                              isDark={isDark}
+                            />
+                            <div>
+                              <div className="text-sm font-semibold">
+                                {scanning
+                                  ? "正在重新体检本地环境与网络链路..."
+                                  : actionRequiredFindings.length > 0
+                                    ? `发现 ${actionRequiredFindings.length} 项建议处理的故障或风险`
+                                    : report.offline_mode
+                                      ? "本地核心环境正常（离线未测网络）"
+                                      : "核心环境与网络正常"}
+                              </div>
+                              <div
+                                className={`mt-0.5 text-xs tabular-nums ${textMuted}`}
+                              >
+                                已识别 {snap!.tools.length} 个工具 · 可安全释放缓存{" "}
+                                {formatBytes(
+                                  report.cache_report.total_safe_cache_bytes,
+                                )}{" "}
+                                · 耗时 {formatSeconds(snap!.duration_ms)} ·
+                                更新于{" "}
+                                {new Date(
+                                  snap!.scanned_at_epoch_ms,
+                                ).toLocaleTimeString()}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFindingTierFilter((prev) =>
+                                  prev === "action_required"
+                                    ? "all"
+                                    : "action_required",
+                                )
+                              }
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+                                findingTierFilter === "action_required"
+                                  ? subtleCls
+                                  : "hover:opacity-80"
+                              }`}
+                            >
                               <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  topAction.severity === "Blocker"
-                                    ? "bg-red-400"
-                                    : "bg-amber-400"
+                                className={`h-2 w-2 rounded-full ${
+                                  actionRequiredFindings.length > 0
+                                    ? "bg-amber-400"
+                                    : "bg-emerald-400"
                                 }`}
                               />
+                              <span className={textSecondary}>
+                                建议处理 {actionRequiredFindings.length}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFindingTierFilter((prev) =>
+                                  prev === "optional" ? "all" : "optional",
+                                )
+                              }
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+                                findingTierFilter === "optional"
+                                  ? subtleCls
+                                  : "hover:opacity-80"
+                              }`}
+                            >
+                              <span className="h-2 w-2 rounded-full bg-zinc-400" />
+                              <span className={textSecondary}>
+                                可选优化 {optionalFindings.length}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {topAction && (
+                          <div
+                            className={`flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2 text-xs ${dividerCls} ${subtleCls}`}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
                               <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${badgeToneCls(
-                                  topAction.severity === "Blocker" ? "danger" : "warn",
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold ${badgeToneCls(
+                                  topAction.severity === "Blocker"
+                                    ? "danger"
+                                    : "warn",
                                   isDark,
                                 )}`}
                               >
-                                优先处理 ({actionRequiredFindings.length})
+                                最优先
                               </span>
                               <span className="truncate font-semibold">
                                 {topAction.title}
                               </span>
-                              {optionalFindings.length > 0 && (
-                                <span className={`hidden shrink-0 sm:inline ${textMuted}`}>
-                                  · 另有 {optionalFindings.length} 项可选优化
-                                </span>
-                              )}
                             </div>
                             <button
                               type="button"
@@ -930,80 +1418,11 @@ export default function App() {
                               <span>前往处理</span>
                               <ArrowRight className="h-3 w-3" />
                             </button>
-                          </>
-                        ) : (
-                          <>
-                            <div className="flex items-center gap-2.5">
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                              <span className="font-semibold text-emerald-400">
-                                核心环境与网络正常
-                              </span>
-                              {optionalFindings.length > 0 && (
-                                <span className={`tabular-nums ${textMuted}`}>
-                                  · 另有 {optionalFindings.length} 项可选优化
-                                </span>
-                              )}
-                            </div>
-                            <span className={`tabular-nums ${textMuted}`}>
-                              耗时 {formatSeconds(snap!.duration_ms)}
-                            </span>
-                          </>
+                          </div>
                         )}
                       </div>
                     );
                   })()}
-
-                  <div
-                    className={`${cardCls} flex items-center justify-between gap-4 px-4 py-3`}
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <StatusRing
-                        scanning={scanning}
-                        blockers={blockers}
-                        warnings={
-                          actionRequiredFindings.filter(
-                            (f) => f.severity === "Warning",
-                          ).length
-                        }
-                        isDark={isDark}
-                      />
-                      <div>
-                        <div className="text-sm font-semibold">
-                          {scanning
-                            ? "正在重新体检本地环境与网络链路..."
-                            : actionRequiredFindings.length > 0
-                              ? `发现 ${actionRequiredFindings.length} 项建议处理的故障/风险`
-                              : "当前无须处理的故障或风险"}
-                        </div>
-                        <div className={`mt-0.5 text-xs tabular-nums ${textMuted}`}>
-                          已识别 {snap!.tools.length} 个工具 · 可安全释放缓存{" "}
-                          {formatBytes(report.cache_report.total_safe_cache_bytes)} ·
-                          耗时 {formatSeconds(snap!.duration_ms)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-4 text-xs tabular-nums">
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            actionRequiredFindings.length > 0
-                              ? "bg-amber-400"
-                              : "bg-emerald-400"
-                          }`}
-                        />
-                        <span className={textSecondary}>
-                          建议处理 {actionRequiredFindings.length}
-                        </span>
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span className="h-2 w-2 rounded-full bg-zinc-400" />
-                        <span className={textSecondary}>
-                          可选优化 {optionalFindings.length}
-                        </span>
-                      </span>
-                    </div>
-                  </div>
 
                   <OverviewKpiGrid
                     report={report}
@@ -1016,19 +1435,71 @@ export default function App() {
                   />
 
                   <div className="space-y-3">
-                    <h2 className="text-sm font-semibold">
-                      优先关注清单{" "}
-                      <span className={`tabular-nums ${textMuted}`}>
-                        ({filteredFindings.length})
-                      </span>
-                    </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-[15px] font-semibold">
+                        优先关注清单{" "}
+                        <span className={`tabular-nums ${textMuted}`}>
+                          ({visibleOverviewFindings.length})
+                        </span>
+                      </h2>
+                      <div
+                        className={`inline-flex items-center gap-1 rounded-lg p-0.5 text-xs ${
+                          isDark
+                            ? "bg-[#15181E] ring-1 ring-white/[0.06]"
+                            : "bg-[#EFF1F5] ring-1 ring-zinc-200/70"
+                        }`}
+                      >
+                        {(
+                          [
+                            {
+                              id: "all" as const,
+                              label: `全部 (${filteredFindings.length})`,
+                            },
+                            {
+                              id: "action_required" as const,
+                              label: `建议处理 (${
+                                filteredFindings.filter(
+                                  (f) => getFindingTier(f) === "action_required",
+                                ).length
+                              })`,
+                            },
+                            {
+                              id: "optional" as const,
+                              label: `可选优化 (${
+                                filteredFindings.filter(
+                                  (f) => getFindingTier(f) === "optional",
+                                ).length
+                              })`,
+                            },
+                          ] as const
+                        ).map((tab) => {
+                          const active = findingTierFilter === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setFindingTierFilter(tab.id)}
+                              className={`rounded-md px-2.5 py-1 text-xs font-semibold tabular-nums transition ${
+                                active
+                                  ? isDark
+                                    ? "bg-[#232834] text-zinc-100"
+                                    : "bg-white text-zinc-900 shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                                  : textMuted
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                     <div className={`${cardCls} divide-y ${dividerCls}`}>
-                      {filteredFindings.length === 0 ? (
+                      {visibleOverviewFindings.length === 0 ? (
                         <div className={`p-6 text-center text-xs ${textMuted}`}>
                           当前筛选条件下未发现异常病灶。
                         </div>
                       ) : (
-                        filteredFindings.map((f) => (
+                        visibleOverviewFindings.map((f) => (
                           <FindingRow
                             key={f.id}
                             finding={f}
@@ -1202,7 +1673,7 @@ export default function App() {
         <div className="p-5">
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-[15px] font-semibold">
                 AI 急诊室 · 脱敏排错 Prompt
               </h3>
               <p className={`mt-0.5 text-xs ${textMuted}`}>
@@ -1225,7 +1696,7 @@ export default function App() {
               placeholder="可选：粘贴报错日志片段（刷新后自动脱敏附带）..."
               className={`flex-1 rounded-lg border px-3 py-1.5 text-xs outline-none ${
                 isDark
-                  ? "border-white/[0.07] bg-[#1A1A1F] text-zinc-100 placeholder:text-zinc-500"
+                  ? "border-white/[0.07] bg-[#1C2028] text-zinc-100 placeholder:text-zinc-500"
                   : "border-zinc-200 bg-zinc-50 text-zinc-900 placeholder:text-zinc-400"
               }`}
             />
@@ -1251,8 +1722,8 @@ export default function App() {
             onChange={(e) => setGeneratedPrompt(e.target.value)}
             className={`mt-3 w-full select-text rounded-lg border p-3 font-mono text-xs leading-relaxed outline-none ${
               isDark
-                ? "border-white/[0.07] bg-[#09090B] text-zinc-300"
-                : "border-zinc-200 bg-zinc-50 text-zinc-800"
+                ? "border-white/[0.07] bg-[#0E1014] text-zinc-300"
+                : "border-zinc-200 bg-[#F6F7F9] text-zinc-800"
             }`}
           />
         </div>
@@ -1278,39 +1749,25 @@ function OverviewKpiGrid({
   textSecondary: string;
   onNavigate: (p: MainPage) => void;
 }) {
+  const isOffline = report.offline_mode;
   const net = report.snapshot.network;
   const egress = net.proxy_ip ?? net.direct_ip;
   const egressVal = egress
     ? maskPublicIp(egress.ip, privacyMask)
-    : report.offline_mode
+    : isOffline
       ? "离线模式"
       : "未获取";
-  const egressBadge = egress
-    ? egress.ip_type === "Residential"
-      ? {
-          label: "住宅 IP",
-          cls: isDark
-            ? "bg-emerald-400/15 text-emerald-300"
-            : "bg-emerald-50 text-emerald-700",
-        }
-      : egress.ip_type === "Datacenter"
-        ? {
-            label: "机房 IP",
-            cls: isDark
-              ? "bg-amber-400/15 text-amber-300"
-              : "bg-amber-50 text-amber-700",
-          }
-        : {
-            label: "代理 IP",
-            cls: isDark
-              ? "bg-white/[0.07] text-zinc-300"
-              : "bg-zinc-100 text-zinc-700",
-          }
+  const lc = net.local_check;
+  const sysProxy = describeSystemProxy(lc);
+  const modeLabel = sysProxy.overviewModeLabel;
+  const egressBadge = isOffline
+    ? {
+        label: "离线未探测",
+        cls: badgeToneCls("neutral", isDark),
+      }
     : {
-        label: "本地",
-        cls: isDark
-          ? "bg-white/[0.07] text-zinc-400"
-          : "bg-zinc-100 text-zinc-600",
+        label: sysProxy.overviewBadgeLabel,
+        cls: badgeToneCls(sysProxy.overviewBadgeTone, isDark),
       };
 
   const shadows = report.path_report.command_shadows.filter(
@@ -1322,22 +1779,16 @@ function OverviewKpiGrid({
     report.path_report.missing_count > 0
       ? {
           label: "含失效路径",
-          cls: isDark
-            ? "bg-amber-400/15 text-amber-300"
-            : "bg-amber-50 text-amber-700",
+          cls: badgeToneCls("warn", isDark),
         }
       : pathIssues > 0 || shadows > 0
         ? {
             label: "可优化",
-            cls: isDark
-              ? "bg-white/[0.07] text-zinc-300"
-              : "bg-zinc-100 text-zinc-700",
+            cls: badgeToneCls("neutral", isDark),
           }
         : {
             label: "健康",
-            cls: isDark
-              ? "bg-emerald-400/15 text-emerald-300"
-              : "bg-emerald-50 text-emerald-700",
+            cls: badgeToneCls("ok", isDark),
           };
 
   const pluginTotal = report.plugin_report?.plugins.length ?? 0;
@@ -1383,9 +1834,15 @@ function OverviewKpiGrid({
       badge: egressBadge,
       value: egressVal,
       mono: Boolean(egress),
-      sub: `${egress?.country_code ?? "-"} · 端口 ${
-        net.local_check.active_local_ports.join(",") || "无"
-      }`,
+      sub: isOffline
+        ? `仅本地检测 · ${modeLabel}`
+        : egress
+          ? `${
+              isUnknownCountryCode(egress.country_code)
+                ? "地区未知"
+                : egress.country_code
+            } · ${modeLabel}`
+          : `出口未获取 · ${modeLabel}`,
       target: "network",
     },
     {
@@ -1528,7 +1985,7 @@ function FindingRow({
             </span>
           </div>
           <div className={`mt-1 text-xs ${textSecondary}`}>{impactText}</div>
-          <div className={`mt-0.5 truncate text-[11px] ${textMuted}`}>
+          <div className={`mt-0.5 truncate text-xs ${textMuted}`}>
             {finding.affected_tools.length > 0
               ? `涉及：${finding.affected_tools.join(" · ")} · `
               : ""}
@@ -1544,6 +2001,18 @@ function FindingRow({
           >
             <span>{action.label}</span>
             <ArrowRight className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={onIgnore}
+            title="加入忽略列表（可在设置 -> 规则管理中恢复）"
+            className={`rounded-lg px-2 py-1 text-xs transition ${
+              isDark
+                ? "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+                : "text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900"
+            }`}
+          >
+            忽略
           </button>
           <button
             type="button"
@@ -1570,29 +2039,15 @@ function FindingRow({
             <p className={`select-text text-xs leading-relaxed ${textSecondary}`}>
               {maskPublicIp(maskPath(finding.explanation, privacyMask), privacyMask)}
             </p>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span
-                className={`select-text rounded px-1.5 py-0.5 font-mono text-[11px] ${
-                  isDark
-                    ? "bg-white/[0.06] text-zinc-400"
-                    : "bg-zinc-100 text-zinc-600"
-                }`}
-              >
-                {finding.rule_code}
-              </span>
-              <button
-                type="button"
-                onClick={onIgnore}
-                className={`rounded px-1.5 py-0.5 text-[11px] transition ${
-                  isDark
-                    ? "bg-white/[0.04] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
-                    : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
-                }`}
-                title="加入忽略列表（可在设置中恢复）"
-              >
-                忽略
-              </button>
-            </div>
+            <span
+              className={`shrink-0 select-text rounded px-1.5 py-0.5 font-mono text-xs ${
+                isDark
+                  ? "bg-white/[0.06] text-zinc-400"
+                  : "bg-zinc-100 text-zinc-600"
+              }`}
+            >
+              {finding.rule_code}
+            </span>
           </div>
           {finding.evidences.map((ev, idx) => (
             <div key={idx} className={`rounded-lg p-2.5 text-xs ${subtleCls}`}>
@@ -1600,13 +2055,13 @@ function FindingRow({
                 <span className="font-semibold">
                   {maskPublicIp(maskPath(ev.summary, privacyMask), privacyMask)}
                 </span>
-                <span className={`font-mono text-[11px] ${textMuted}`}>
+                <span className={`font-mono text-xs ${textMuted}`}>
                   {ev.source}
                 </span>
               </div>
               {ev.raw_detail && (
                 <pre
-                  className={`mt-1.5 max-h-40 select-text overflow-auto rounded border p-2 font-mono text-[11px] whitespace-pre-wrap ${
+                  className={`mt-1.5 max-h-40 select-text overflow-auto rounded border p-2 font-mono text-xs whitespace-pre-wrap ${
                     isDark
                       ? "border-white/[0.06] bg-[#09090B] text-zinc-300"
                       : "border-zinc-200/70 bg-white text-zinc-800"

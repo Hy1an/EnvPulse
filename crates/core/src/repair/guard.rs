@@ -1,6 +1,7 @@
 use crate::model::{FixPlan, TargetFingerprint, VerifyStatus};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -25,14 +26,20 @@ pub enum GuardError {
 pub struct SnapshotReceipt {
     snapshot_id: String,
     fingerprints: Vec<TargetFingerprint>,
+    planned_diffs_after: BTreeMap<String, String>,
 }
 
 impl SnapshotReceipt {
     /// 仅限 `repair::snapshot` 模块内部调用
-    pub(crate) fn issue(snapshot_id: String, fingerprints: Vec<TargetFingerprint>) -> Self {
+    pub(crate) fn issue(
+        snapshot_id: String,
+        fingerprints: Vec<TargetFingerprint>,
+        planned_diffs_after: BTreeMap<String, String>,
+    ) -> Self {
         Self {
             snapshot_id,
             fingerprints,
+            planned_diffs_after,
         }
     }
 
@@ -42,6 +49,11 @@ impl SnapshotReceipt {
 
     pub fn fingerprints(&self) -> &[TargetFingerprint] {
         &self.fingerprints
+    }
+
+    /// 返回写前快照中对应目标 URI 的已预览 `diff.after`（若快照未附带该 Diff 则返回 None）
+    pub fn planned_diff_after(&self, target_uri: &str) -> Option<&str> {
+        self.planned_diffs_after.get(target_uri).map(String::as_str)
     }
 }
 

@@ -889,6 +889,7 @@ fn clash_rule_engine_resolves_ai_split_route_and_cf_trace() {
     let engine = ClashRuleEngine {
         client_name: "Clash Verge".to_string(),
         mode: "rule".to_string(),
+        tun_enabled: None,
         global_selected: None,
         group_selected,
         rules: vec![
@@ -1950,6 +1951,7 @@ enabled = true
     let engine = ClashRuleEngine {
         client_name: "Clash Verge".to_string(),
         mode: "rule".to_string(),
+        tun_enabled: None,
         global_selected: None,
         group_selected,
         rules: vec![
@@ -2167,4 +2169,1770 @@ fn invariant_counterexamples_are_patched() {
         fs::read_to_string(agent_skill.join("SKILL.md")).unwrap(),
         "old local content"
     );
+}
+
+#[test]
+fn platform_tun_detection_matches_meta_tunnel_and_ignores_teredo() {
+    use envpulse_core::platform::PlatformAdapter;
+    use std::path::PathBuf;
+
+    struct FakeTunPlat(Vec<String>);
+    impl PlatformAdapter for FakeTunPlat {
+        fn platform_kind(&self) -> envpulse_core::platform::PlatformKind {
+            envpulse_core::platform::PlatformKind::Windows
+        }
+        fn read_system_proxy(&self) -> anyhow::Result<envpulse_core::platform::SystemProxyInfo> {
+            Ok(Default::default())
+        }
+        fn detect_tun_interface(&self) -> anyhow::Result<bool> {
+            self.detect_tun_interface_with_keywords(&["meta".to_string(), "tun".to_string()])
+        }
+        fn detect_tun_interface_with_keywords(&self, keywords: &[String]) -> anyhow::Result<bool> {
+            Ok(self.0.iter().any(|name| {
+                let lower = name.to_ascii_lowercase();
+                if lower.contains("teredo")
+                    || lower.contains("isatap")
+                    || lower.contains("6to4")
+                    || lower.contains("loopback")
+                {
+                    return false;
+                }
+                keywords.iter().any(|kw| {
+                    let k = kw.trim().to_ascii_lowercase();
+                    !k.is_empty() && lower.contains(&k)
+                })
+            }))
+        }
+        fn network_interface_names(&self) -> Vec<String> {
+            self.0.clone()
+        }
+        fn read_static_path(&self) -> anyhow::Result<Vec<envpulse_core::platform::PathEntry>> {
+            Ok(Vec::new())
+        }
+        fn read_shell_path(&self) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn write_user_path(&self, _: &[String]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn file_unique_id(&self, _: &std::path::Path) -> anyhow::Result<(u64, u64)> {
+            Ok((0, 0))
+        }
+        fn create_skill_link(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn delete_skill_link(&self, _: &std::path::Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn read_skill_link_target(&self, _: &std::path::Path) -> Option<PathBuf> {
+            None
+        }
+        fn move_to_safe_trash(&self, _: &std::path::Path) -> anyhow::Result<Option<PathBuf>> {
+            Ok(None)
+        }
+        fn move_many_to_safe_trash(&self, _: &[PathBuf]) -> anyhow::Result<Vec<Option<PathBuf>>> {
+            Ok(Vec::new())
+        }
+    }
+
+    let real_names = envpulse_core::platform::current_platform().network_interface_names();
+    assert!(!real_names.is_empty(), "应至少枚举出本机活跃网卡名");
+
+    let with_meta = FakeTunPlat(vec!["WLAN 7".into(), "Meta".into(), "Meta Tunnel".into()]);
+    assert!(with_meta.detect_tun_interface().unwrap());
+
+    let only_teredo = FakeTunPlat(vec!["Teredo Tunneling Pseudo-Interface".into()]);
+    assert!(!only_teredo.detect_tun_interface().unwrap());
+}
+
+#[test]
+fn byok_protocol_validation_rejects_missing_key_for_remote_protocols() {
+    use envpulse_core::doctor::byok::test_byok_connection_with_protocol;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for proto in ["openai_chat", "openai_responses", "anthropic", "gemini"] {
+        let res = rt.block_on(test_byok_connection_with_protocol(
+            "https://api.example.com/v1",
+            "test-model",
+            Some(""),
+            proto,
+        ));
+        assert!(!res.ok, "protocol={proto} empty key must fail");
+        assert_eq!(res.latency_ms, 0);
+    }
+}
+
+#[test]
+fn embedded_rules_cover_multi_user_proxies_and_ide_caches() {
+    use envpulse_core::rules::LoadedRules;
+    let rules = LoadedRules::load(None).unwrap();
+    assert!(rules.probes.local_proxy.common_ports.contains(&10808));
+    assert!(rules
+        .probes
+        .local_proxy
+        .tun_interface_keywords
+        .iter()
+        .any(|k| k == "hiddify"));
+    assert!(rules
+        .probes
+        .local_proxy
+        .tun_interface_keywords
+        .iter()
+        .any(|k| k == "cloudflare warp"));
+    assert!(
+        !rules
+            .probes
+            .local_proxy
+            .tun_interface_keywords
+            .iter()
+            .any(|k| k == "tun" || k == "meta"),
+        "bare 'tun'/'meta' keywords cause false positives on Windows adapters"
+    );
+    for pid in ["cloudflare_trace", "ipify", "myip_com"] {
+        assert!(
+            rules.probes.egress_ip.providers.iter().any(|p| p.id == pid),
+            "missing egress provider {pid}"
+        );
+    }
+    for id in [
+        "windsurf_cache",
+        "kiro_cache",
+        "trae_cache",
+        "yarn_cache",
+        "puppeteer_cache",
+    ] {
+        assert!(
+            rules.caches.cache_target.iter().any(|c| c.id == id),
+            "missing cache rule {id}"
+        );
+    }
+}
+
+#[test]
+fn host_fingerprint_distinguishes_foreign_cached_scan_reports() {
+    use envpulse_core::repair::snapshot::current_host_fingerprint;
+    let fp1 = current_host_fingerprint();
+    let fp2 = current_host_fingerprint();
+    assert_eq!(fp1, fp2);
+    assert_eq!(fp1.len(), 64);
+    assert_ne!(fp1.as_str(), "foreign-machine-fingerprint");
+}
+
+#[test]
+fn dsh_skills_junction_system_and_bundled_runtime_readiness() {
+    use envpulse_core::model::{
+        Finding, LocalProxyCheck, RuntimeStatusKind, SupportLevel, ToolInstance, ToolRunState,
+    };
+    use envpulse_core::platform::current_platform;
+    use envpulse_core::probe::readiness::scan_readiness;
+    use envpulse_core::rules::{
+        AgentPathSpec, AgentRule, AgentsRuleSet, LoadedRules, PlatformAgentPaths,
+    };
+    use envpulse_core::scanner::mcp_skill::scan_mcp_and_skills;
+
+    let loaded = LoadedRules::load(None).unwrap();
+    let dsh_rule = loaded
+        .agents
+        .agent
+        .iter()
+        .find(|a| a.id == "deepseek_harness")
+        .expect("deepseek_harness rule must exist");
+    assert!(
+        dsh_rule
+            .current_paths()
+            .and_then(|p| p.skills_dir.as_deref())
+            .is_some(),
+        "deepseek_harness must declare skills_dir"
+    );
+
+    // 1. Junction / symlink skill & .system skill scanning with real SHA-256
+    let dir = TempDir::new().unwrap();
+    let real_skill = dir.path().join("shared_store").join("modern-web-guidance");
+    fs::create_dir_all(&real_skill).unwrap();
+    fs::write(
+        real_skill.join("SKILL.md"),
+        "---\nname: modern-web-guidance\ndescription: web guide\n---\n# Guide\n",
+    )
+    .unwrap();
+
+    let skills_root = dir.path().join("dsh_skills");
+    fs::create_dir_all(&skills_root).unwrap();
+    let link_path = skills_root.join("modern-web-guidance");
+    let plat = current_platform();
+    plat.create_skill_link(&real_skill, &link_path).unwrap();
+
+    let sys_skill = skills_root.join(".system").join("builtin-skill");
+    fs::create_dir_all(&sys_skill).unwrap();
+    fs::write(
+        sys_skill.join("SKILL.md"),
+        "---\nname: builtin-skill\ndescription: codex system skill\n---\n# Sys\n",
+    )
+    .unwrap();
+
+    let mut rule = AgentRule {
+        id: "deepseek_harness".to_string(),
+        display_name: "DeepSeek Harness".to_string(),
+        category: "ai_agent".to_string(),
+        support_level: SupportLevel::Basic,
+        ..Default::default()
+    };
+    let spec = AgentPathSpec {
+        skills_dir: Some(skills_root.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    rule.paths = Some(PlatformAgentPaths {
+        windows: Some(spec.clone()),
+        linux: Some(spec),
+    });
+    let rule_set = AgentsRuleSet {
+        schema_version: "1.0".to_string(),
+        agent: vec![rule],
+    };
+    let (mcp_rep, _): (envpulse_core::model::McpSkillReport, Vec<Finding>) =
+        scan_mcp_and_skills(&rule_set, &LocalProxyCheck::default(), plat.as_ref());
+    let linked = mcp_rep
+        .skills
+        .iter()
+        .find(|s| s.skill_name == "modern-web-guidance")
+        .expect("junctioned skill must be discovered");
+    assert!(linked.is_link);
+    assert!(linked.frontmatter_valid);
+    assert!(linked.content_sha256.is_some());
+
+    let sys = mcp_rep
+        .skills
+        .iter()
+        .find(|s| s.skill_name == "builtin-skill")
+        .expect(".system builtin skill must be discovered");
+    assert!(sys.frontmatter_valid);
+    assert!(
+        sys.read_only,
+        ".system builtin skill must be marked read_only"
+    );
+    assert!(sys.read_only_reason.is_some());
+
+    // 2. DSH Desktop with bundled runtime must not require global pnpm in PATH
+    let app_dir = dir.path().join("DeepseekHarness");
+    fs::create_dir_all(
+        app_dir
+            .join("resources")
+            .join("runtime")
+            .join("primary-runtime")
+            .join("dependencies")
+            .join("pnpm"),
+    )
+    .unwrap();
+    let dsh_exe = app_dir.join("DeepSeek Harness.exe");
+    fs::write(&dsh_exe, b"stub").unwrap();
+    let dsh_tool = ToolInstance {
+        tool_id: "deepseek_harness".to_string(),
+        display_name: "DeepSeek Harness".to_string(),
+        category: "ai_agent".to_string(),
+        support_level: SupportLevel::Basic,
+        run_state: ToolRunState::Installed,
+        executable_path: Some(dsh_exe),
+        version: Some("1.0.0".to_string()),
+        install_source: None,
+        config_dir: None,
+        disk_usage: Default::default(),
+        processes: Vec::new(),
+        mcp_capable: false,
+        skills_capable: true,
+    };
+    let (rd, _) = scan_readiness(
+        &[dsh_tool],
+        &envpulse_core::model::PathHealthReport::default(),
+        &[],
+        &[],
+    );
+    let pnpm_rt = rd.runtimes.iter().find(|r| r.id == "pnpm").unwrap();
+    assert!(
+        pnpm_rt.dependent_agents.is_empty(),
+        "bundled DSH must not appear in global pnpm dependent_agents: {:?}",
+        pnpm_rt.dependent_agents
+    );
+    assert!(
+        pnpm_rt.status != RuntimeStatusKind::Missing
+            || pnpm_rt.issue_tier == envpulse_core::model::IssueTier::Optional
+    );
+}
+
+#[test]
+fn clash_rules_static_group_does_not_fabricate_selected_node() {
+    let mut group_selected = std::collections::HashMap::new();
+    group_selected.insert("Proxy".to_string(), "HK-Node".to_string());
+    group_selected.insert("Final".to_string(), "Proxy".to_string());
+    group_selected.insert("Loop".to_string(), "Loop".to_string());
+
+    let engine = ClashRuleEngine {
+        client_name: "Clash Verge".to_string(),
+        mode: "rule".to_string(),
+        tun_enabled: None,
+        global_selected: None,
+        group_selected,
+        rules: vec![
+            ClashRuleEntry {
+                kind: ClashRuleKind::Domain("generativelanguage.googleapis.com".to_string()),
+                target: "AI".to_string(),
+                raw: "DOMAIN,generativelanguage.googleapis.com,AI".to_string(),
+            },
+            ClashRuleEntry {
+                kind: ClashRuleKind::Domain("loop.example".to_string()),
+                target: "Loop".to_string(),
+                raw: "DOMAIN,loop.example,Loop".to_string(),
+            },
+            ClashRuleEntry {
+                kind: ClashRuleKind::Domain("local.example".to_string()),
+                target: "DIRECT".to_string(),
+                raw: "DOMAIN,local.example,DIRECT".to_string(),
+            },
+            ClashRuleEntry {
+                kind: ClashRuleKind::Match,
+                target: "Final".to_string(),
+                raw: "MATCH,Final".to_string(),
+            },
+        ],
+    };
+
+    let m_ai = engine
+        .match_host("generativelanguage.googleapis.com")
+        .unwrap();
+    assert_eq!(m_ai.policy_group, "AI");
+    assert_eq!(m_ai.selected_node, None);
+
+    let m_loop = engine.match_host("loop.example").unwrap();
+    assert_eq!(m_loop.policy_group, "Loop");
+    assert_eq!(m_loop.selected_node, None);
+
+    let m_direct = engine.match_host("local.example").unwrap();
+    assert_eq!(m_direct.selected_node.as_deref(), Some("DIRECT"));
+
+    let m_final = engine.match_host("other.example").unwrap();
+    assert_eq!(m_final.selected_node.as_deref(), Some("HK-Node"));
+}
+
+#[test]
+fn leak_cf_trace_rejects_invalid_ip_strings() {
+    let restricted = vec!["CN".to_string()];
+    assert!(envpulse_core::probe::leak::parse_cf_trace_text(
+        "Cloudflare Trace",
+        "fl=123\nip=not-an-ip\nloc=US\ncolo=SJC\n",
+        &restricted,
+    )
+    .is_none());
+    let ok = envpulse_core::probe::leak::parse_cf_trace_text(
+        "Cloudflare Trace",
+        "fl=123\nip=1.1.1.1\nloc=us\ncolo=SJC\n",
+        &restricted,
+    )
+    .unwrap();
+    assert_eq!(ok.ip, "1.1.1.1");
+    assert_eq!(ok.country_code, "US");
+}
+
+#[test]
+fn readiness_uses_ps1_shim_checks_actual_ps1_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let native_exe = dir.path().join("codex.exe");
+    fs::write(&native_exe, b"MZ").unwrap();
+    assert!(!envpulse_core::probe::readiness::uses_ps1_shim(&native_exe));
+
+    let cmd_only = dir.path().join("dsh.cmd");
+    fs::write(&cmd_only, b"@echo off\r\n").unwrap();
+    assert!(!envpulse_core::probe::readiness::uses_ps1_shim(&cmd_only));
+
+    let cmd_with_ps1 = dir.path().join("pi.CMD");
+    let ps1_sibling = dir.path().join("pi.ps1");
+    fs::write(&cmd_with_ps1, b"@echo off\r\n").unwrap();
+    fs::write(&ps1_sibling, b"Write-Host ok\r\n").unwrap();
+    assert!(envpulse_core::probe::readiness::uses_ps1_shim(
+        &cmd_with_ps1
+    ));
+    assert!(envpulse_core::probe::readiness::uses_ps1_shim(&ps1_sibling));
+}
+
+#[test]
+fn path_shadow_ignores_trailing_windowsapps_zero_byte_stub_but_keeps_leading() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("Python312");
+    let alias_dir = dir.path().join("Microsoft").join("WindowsApps");
+    fs::create_dir_all(&real_dir).unwrap();
+    fs::create_dir_all(&alias_dir).unwrap();
+
+    let exe_name = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python"
+    };
+    let real_py = real_dir.join(exe_name);
+    let stub_py = alias_dir.join(exe_name);
+    fs::write(&real_py, b"real-python-binary").unwrap();
+    fs::write(&stub_py, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [&real_py, &stub_py] {
+            let mut perms = fs::metadata(p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(p, perms).unwrap();
+        }
+    }
+
+    struct CustomShellPlat {
+        shell_dirs: Vec<String>,
+    }
+    impl PlatformAdapter for CustomShellPlat {
+        fn platform_kind(&self) -> PlatformKind {
+            PlatformKind::Windows
+        }
+        fn read_system_proxy(&self) -> anyhow::Result<SystemProxyInfo> {
+            Ok(SystemProxyInfo::default())
+        }
+        fn detect_tun_interface(&self) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn read_static_path(&self) -> anyhow::Result<Vec<PathEntry>> {
+            Ok(Vec::new())
+        }
+        fn read_shell_path(&self) -> anyhow::Result<Vec<String>> {
+            Ok(self.shell_dirs.clone())
+        }
+        fn read_user_env_vars(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn read_system_env_vars(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn write_user_path(&self, _entries: &[String]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn file_unique_id(&self, _path: &Path) -> anyhow::Result<(u64, u64)> {
+            Ok((1, 1))
+        }
+        fn create_skill_link(&self, _target_dir: &Path, _link_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn delete_skill_link(&self, _link_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn read_skill_link_target(&self, _link_path: &Path) -> Option<PathBuf> {
+            None
+        }
+        fn move_to_safe_trash(&self, _path: &Path) -> anyhow::Result<Option<PathBuf>> {
+            Ok(None)
+        }
+        fn is_cloud_placeholder(&self, _path: &Path) -> bool {
+            false
+        }
+        fn has_active_non_loopback_network(&self) -> bool {
+            false
+        }
+    }
+
+    let real_first = CustomShellPlat {
+        shell_dirs: vec![
+            real_dir.display().to_string(),
+            alias_dir.display().to_string(),
+        ],
+    };
+    let (rep_ok, findings_ok) = envpulse_core::scanner::path::scan_path(&real_first);
+    let py_ok = rep_ok
+        .command_shadows
+        .iter()
+        .find(|s| s.command == "python")
+        .unwrap();
+    assert!(!py_ok.has_shadowing);
+    assert_eq!(py_ok.hits.len(), 1);
+    assert!(!findings_ok
+        .iter()
+        .any(|f| f.rule_code == "PATH_COMMAND_SHADOWING"));
+
+    let stub_first = CustomShellPlat {
+        shell_dirs: vec![
+            alias_dir.display().to_string(),
+            real_dir.display().to_string(),
+        ],
+    };
+    let (rep_bad, findings_bad) = envpulse_core::scanner::path::scan_path(&stub_first);
+    let py_bad = rep_bad
+        .command_shadows
+        .iter()
+        .find(|s| s.command == "python")
+        .unwrap();
+    assert!(py_bad.has_shadowing);
+    assert_eq!(py_bad.hits.len(), 2);
+    assert!(findings_bad
+        .iter()
+        .any(|f| f.rule_code == "PATH_COMMAND_SHADOWING"));
+}
+
+#[test]
+fn mcp_hydrate_restores_partially_redacted_http_url_across_agents() {
+    use envpulse_core::doctor::redact::redact_text;
+    use envpulse_core::model::{CanonicalMcpSpec, CanonicalMcpTransport, SupportLevel};
+    use envpulse_core::rules::{AgentPathSpec, AgentRule, AgentsRuleSet, PlatformAgentPaths};
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg1 = dir.path().join("a1.json");
+    let cfg2 = dir.path().join("a2.json");
+    let secret_url = "https://user:pass987@relay.example.com/mcp?token=tok_secret_123456";
+    // 第一个 Agent 没有 Authorization header，第二个 Agent 拥有完整敏感 URL 与 header
+    fs::write(
+        &cfg1,
+        r#"{"mcpServers":{"demo":{"url":"https://relay.example.com/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &cfg2,
+        format!(
+            r#"{{"mcpServers":{{"demo":{{"url":"{secret_url}","headers":{{"Authorization":"Bearer real_key_xyz"}}}}}}}}"#
+        ),
+    )
+    .unwrap();
+
+    let make_paths = |cfg: &Path| {
+        let spec = AgentPathSpec {
+            config_dir: Some(dir.path().display().to_string()),
+            mcp_config: Some(cfg.display().to_string()),
+            ..Default::default()
+        };
+        Some(PlatformAgentPaths {
+            windows: Some(spec.clone()),
+            linux: Some(spec),
+        })
+    };
+
+    let rules = AgentsRuleSet {
+        schema_version: "0.1".to_string(),
+        agent: vec![
+            AgentRule {
+                id: "a1".to_string(),
+                display_name: "A1".to_string(),
+                category: "ai_coding".to_string(),
+                support_level: SupportLevel::Full,
+                mcp_schema: Some("standard_mcp_json".to_string()),
+                paths: make_paths(&cfg1),
+                ..Default::default()
+            },
+            AgentRule {
+                id: "a2".to_string(),
+                display_name: "A2".to_string(),
+                category: "ai_coding".to_string(),
+                support_level: SupportLevel::Full,
+                mcp_schema: Some("standard_mcp_json".to_string()),
+                paths: make_paths(&cfg2),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let redacted_spec = CanonicalMcpSpec {
+        name: "demo".to_string(),
+        transport: CanonicalMcpTransport::Http {
+            url: redact_text(secret_url),
+            headers: BTreeMap::from([("Authorization".to_string(), "[REDACTED]".to_string())]),
+        },
+        enabled: true,
+    };
+    let hydrated =
+        envpulse_core::scanner::mcp_skill::hydrate_mcp_spec_from_rules(&rules, redacted_spec);
+    match hydrated.transport {
+        CanonicalMcpTransport::Http { url, headers } => {
+            assert_eq!(url, secret_url);
+            assert_eq!(
+                headers.get("Authorization").map(String::as_str),
+                Some("Bearer real_key_xyz")
+            );
+        }
+        _ => panic!("expected http transport"),
+    }
+}
+
+#[test]
+fn plugin_fixer_toggles_all_duplicate_dsh_patch_entries() {
+    let raw = r#"- id: ds-harness-remote
+  name: ds-harness-remote
+- id: ds-harness-remote
+  disabled: false
+"#;
+    let disabled =
+        envpulse_core::repair::plugin_fixer::toggle_dsh_patch_yaml(raw, "ds-harness-remote", false)
+            .unwrap();
+    assert_eq!(disabled.matches("disabled: true").count(), 2);
+
+    let reenabled = envpulse_core::repair::plugin_fixer::toggle_dsh_patch_yaml(
+        &disabled,
+        "ds-harness-remote",
+        true,
+    )
+    .unwrap();
+    assert!(!reenabled.contains("disabled: true"));
+}
+
+#[test]
+fn reg_skills_builtin_and_non_default_read_only_and_path_identity() {
+    use envpulse_core::model::SupportLevel;
+    use envpulse_core::repair::skill_fixer::{
+        build_skill_sync_op_with_target, unify_skill_plan, validate_unify_target_paths,
+    };
+    use envpulse_core::rules::{AgentPathSpec, AgentRule, AgentsRuleSet, PlatformAgentPaths};
+
+    let dir = TempDir::new().unwrap();
+    let default_skills = dir.path().join("antigravity").join("skills");
+    let global_skills = dir.path().join("antigravity").join("global_skills");
+    let system_demo = default_skills.join(".system").join("demo");
+    let global_demo = global_skills.join("demo");
+    let default_demo = default_skills.join("demo");
+    fs::create_dir_all(&system_demo).unwrap();
+    fs::create_dir_all(&global_demo).unwrap();
+    fs::create_dir_all(&default_demo).unwrap();
+    fs::write(system_demo.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    fs::write(global_demo.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    fs::write(default_demo.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+
+    let mut rule = AgentRule {
+        id: "antigravity".to_string(),
+        display_name: "Antigravity".to_string(),
+        category: "ai_coding".to_string(),
+        support_level: SupportLevel::Full,
+        ..Default::default()
+    };
+    let spec = AgentPathSpec {
+        skills_dir: Some(default_skills.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    rule.paths = Some(PlatformAgentPaths {
+        windows: Some(spec.clone()),
+        linux: Some(spec),
+    });
+    let rule_set = AgentsRuleSet {
+        schema_version: "1.0".to_string(),
+        agent: vec![rule.clone()],
+    };
+
+    // 1. 禁止 skill_name == ".system"
+    assert!(build_skill_sync_op_with_target(
+        "link",
+        ".system",
+        Some("antigravity"),
+        None,
+        None,
+        &rule_set,
+    )
+    .is_err());
+
+    // 2. 禁止 promote 内置 .system 目录
+    assert!(build_skill_sync_op_with_target(
+        "promote",
+        "demo",
+        None,
+        Some(&system_demo.to_string_lossy()),
+        None,
+        &rule_set,
+    )
+    .is_err());
+
+    // 3. 禁止将 .system/demo 或 global_skills/demo 误按默认 skills/demo 执行 link/unlink
+    for bad in [&system_demo, &global_demo] {
+        let bad_str = bad.to_string_lossy().to_string();
+        assert!(build_skill_sync_op_with_target(
+            "link",
+            "demo",
+            Some("antigravity"),
+            None,
+            Some(&bad_str),
+            &rule_set,
+        )
+        .is_err());
+        assert!(build_skill_sync_op_with_target(
+            "unlink",
+            "demo",
+            Some("antigravity"),
+            None,
+            Some(&bad_str),
+            &rule_set,
+        )
+        .is_err());
+    }
+
+    // 4. 默认 skills/demo 身份一致时放行
+    assert!(build_skill_sync_op_with_target(
+        "link",
+        "demo",
+        Some("antigravity"),
+        None,
+        Some(&default_demo.to_string_lossy()),
+        &rule_set,
+    )
+    .is_ok());
+
+    // 5. unify_skill_plan 禁止以 .system 为基准；validate_unify_target_paths 拦截非默认路径
+    let plat = current_platform();
+    let shared_root = dir.path().join("shared");
+    fs::create_dir_all(&shared_root).unwrap();
+    assert!(unify_skill_plan(plat.as_ref(), &shared_root, "demo", &system_demo, &[&rule]).is_err());
+
+    let bad_map = BTreeMap::from([(
+        "antigravity".to_string(),
+        global_demo.to_string_lossy().to_string(),
+    )]);
+    assert!(validate_unify_target_paths("demo", &[&rule], Some(&bad_map)).is_err());
+
+    let good_map = BTreeMap::from([(
+        "antigravity".to_string(),
+        default_demo.to_string_lossy().to_string(),
+    )]);
+    assert!(validate_unify_target_paths("demo", &[&rule], Some(&good_map)).is_ok());
+}
+
+#[test]
+fn reg_webrtc_log_summary_never_leaks_ip() {
+    use envpulse_core::model::WebRtcLeakStatus;
+
+    let safe = WebRtcLeakStatus::Safe {
+        srflx_ips: vec!["198.51.100.42".to_string(), "203.0.113.9".to_string()],
+    };
+    let safe_log = safe.log_summary();
+    assert!(!safe_log.contains("198.51.100.42"));
+    assert!(!safe_log.contains("203.0.113.9"));
+    assert!(safe_log.contains("safe"));
+    assert!(safe_log.contains("srflx_count=2"));
+
+    let leak = WebRtcLeakStatus::WebRtcUdpLeak {
+        exposed_ip: "203.0.113.77".to_string(),
+        exposed_country: "CN".to_string(),
+        proxy_country: Some("US".to_string()),
+    };
+    let leak_log = leak.log_summary();
+    assert!(!leak_log.contains("203.0.113.77"));
+    assert!(leak_log.contains("leak"));
+    assert!(leak_log.contains("CN"));
+    assert!(leak_log.contains("US"));
+}
+
+#[test]
+fn reg_local_model_stopped_is_service_stopped_not_ready_or_network_error() {
+    use envpulse_core::model::{
+        AgentEgressResult, AgentEgressVerdict, AgentReadinessKind, AgentRouteKind, SupportLevel,
+        ToolInstance, ToolRunState,
+    };
+    use envpulse_core::probe::readiness::scan_readiness;
+
+    let ollama = ToolInstance {
+        tool_id: "ollama".to_string(),
+        display_name: "Ollama".to_string(),
+        category: "local_model".to_string(),
+        support_level: SupportLevel::Discovery,
+        run_state: ToolRunState::Installed,
+        executable_path: None,
+        version: Some("0.5.0".to_string()),
+        install_source: None,
+        config_dir: None,
+        disk_usage: Default::default(),
+        processes: Vec::new(),
+        mcp_capable: false,
+        skills_capable: false,
+    };
+    let stopped_egress = AgentEgressResult {
+        tool_id: "ollama".to_string(),
+        display_name: "Ollama".to_string(),
+        route_kind: AgentRouteKind::LocalModel,
+        effective_proxy: None,
+        target_url: "http://127.0.0.1:11434".to_string(),
+        target_host: "127.0.0.1:11434".to_string(),
+        policy_group: None,
+        proxy_node: None,
+        exit_ip: None,
+        exit_country: None,
+        verdict: AgentEgressVerdict::TimeoutOrFailed,
+        status_code: None,
+        latency_ms: None,
+        detail: "本地端口未响应".to_string(),
+    };
+    let (rd_stopped, _) = scan_readiness(
+        std::slice::from_ref(&ollama),
+        &envpulse_core::model::PathHealthReport::default(),
+        &[],
+        &[stopped_egress],
+    );
+    let ag = rd_stopped
+        .agent_summaries
+        .iter()
+        .find(|a| a.tool_id == "ollama")
+        .unwrap();
+    assert_eq!(ag.status, AgentReadinessKind::ServiceStopped);
+    assert!(
+        ag.network_ok,
+        "local model stopped must not set network_ok=false"
+    );
+
+    let running_egress = AgentEgressResult {
+        tool_id: "ollama".to_string(),
+        display_name: "Ollama".to_string(),
+        route_kind: AgentRouteKind::LocalModel,
+        effective_proxy: None,
+        target_url: "http://127.0.0.1:11434".to_string(),
+        target_host: "127.0.0.1:11434".to_string(),
+        policy_group: None,
+        proxy_node: None,
+        exit_ip: None,
+        exit_country: None,
+        verdict: AgentEgressVerdict::LocalReachable,
+        status_code: Some(200),
+        latency_ms: Some(3),
+        detail: "ok".to_string(),
+    };
+    let (rd_running, _) = scan_readiness(
+        &[ollama],
+        &envpulse_core::model::PathHealthReport::default(),
+        &[],
+        &[running_egress],
+    );
+    let ag_run = rd_running
+        .agent_summaries
+        .iter()
+        .find(|a| a.tool_id == "ollama")
+        .unwrap();
+    assert_eq!(ag_run.status, AgentReadinessKind::Ready);
+    assert!(ag_run.network_ok);
+}
+
+#[test]
+fn reg_ipv6_probe_failure_and_unknown_proxy_country() {
+    use envpulse_core::probe::leak::probe_ipv6_leak;
+
+    let restricted = vec!["CN".to_string(), "HK".to_string()];
+
+    // 1. 代理国家码 UNKNOWN 不得被当作非受限国来误报 IPv6 / DNS 泄露
+    let v6_unknown_proxy = classify_ipv6_leak(
+        Some("2408:8207:1234::1"),
+        Some("CN"),
+        None,
+        Some("UNKNOWN"),
+        &restricted,
+    );
+    assert!(matches!(v6_unknown_proxy, Ipv6LeakStatus::Safe { .. }));
+
+    let dns_unknown_proxy = classify_dns_leak(
+        &[],
+        Some("223.5.5.5"),
+        Some("CN"),
+        Some("UNKNOWN"),
+        &restricted,
+    );
+    assert!(matches!(dns_unknown_proxy, DnsLeakStatus::Safe { .. }));
+
+    // 2. 实际 probe_ipv6_leak 未拿到结果时应返回 CheckFailed，不得误报 Ipv6Disabled
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let res = rt.block_on(probe_ipv6_leak(None, None, Some("US"), &restricted));
+    assert!(
+        matches!(res, Ipv6LeakStatus::CheckFailed { .. }),
+        "expected CheckFailed when IPv6 probe fails/unavailable, got {res:?}"
+    );
+}
+
+#[test]
+fn reg_windows_path_preserves_trailing_semicolon_quotes_and_rollback() {
+    use envpulse_core::repair::readiness_fixer::PathAppendFixer;
+    use envpulse_core::repair::snapshot::{
+        create_snapshot_with_diffs_in, rollback_snapshot_with_platform_force_in,
+    };
+    use std::sync::Mutex;
+
+    struct RawPathMock {
+        raw_user: Mutex<String>,
+        system_entries: Vec<String>,
+        exists_map: BTreeMap<String, bool>,
+        expand_sz: bool,
+    }
+
+    impl PlatformAdapter for RawPathMock {
+        fn platform_kind(&self) -> PlatformKind {
+            PlatformKind::Windows
+        }
+        fn read_system_proxy(&self) -> anyhow::Result<SystemProxyInfo> {
+            Ok(SystemProxyInfo::default())
+        }
+        fn detect_tun_interface(&self) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn read_static_path(&self) -> anyhow::Result<Vec<PathEntry>> {
+            let mut out = Vec::new();
+            let raw = self.raw_user.lock().unwrap().clone();
+            for seg in raw.split(';') {
+                let clean = seg.trim().trim_matches('"').trim();
+                if clean.is_empty() {
+                    continue;
+                }
+                let exists = self.exists_map.get(clean).copied().unwrap_or(true);
+                out.push(PathEntry {
+                    raw: clean.to_string(),
+                    expanded: PathBuf::from(clean),
+                    exists,
+                    is_duplicate: false,
+                    scope: PathScope::User,
+                });
+            }
+            for sys in &self.system_entries {
+                out.push(PathEntry {
+                    raw: sys.clone(),
+                    expanded: PathBuf::from(sys),
+                    exists: true,
+                    is_duplicate: false,
+                    scope: PathScope::System,
+                });
+            }
+            Ok(out)
+        }
+        fn read_raw_user_path(&self) -> anyhow::Result<Option<String>> {
+            Ok(Some(self.raw_user.lock().unwrap().clone()))
+        }
+        fn read_shell_path(&self) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn write_user_path(&self, entries: &[String]) -> anyhow::Result<()> {
+            *self.raw_user.lock().unwrap() = entries.join(";");
+            Ok(())
+        }
+        fn user_path_is_expand_sz(&self) -> Option<bool> {
+            Some(self.expand_sz)
+        }
+        fn file_unique_id(&self, _path: &Path) -> anyhow::Result<(u64, u64)> {
+            Ok((1, 1))
+        }
+        fn create_skill_link(&self, _t: &Path, _l: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn delete_skill_link(&self, _l: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn read_skill_link_target(&self, _l: &Path) -> Option<PathBuf> {
+            None
+        }
+        fn move_to_safe_trash(&self, _p: &Path) -> anyhow::Result<Option<PathBuf>> {
+            Ok(None)
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let snaps_dir = tmp.path().join("snapshots");
+
+    // 1. 仅有尾部分号/空项差异且无重复/失效项时，不得列为待修复
+    let clean_raw = r#"C:\Tools;"C:\Program Files\Demo";%USERPROFILE%\bin;;"#;
+    let mock_clean = RawPathMock {
+        raw_user: Mutex::new(clean_raw.to_string()),
+        system_entries: vec![r"C:\Windows\System32".to_string()],
+        exists_map: BTreeMap::new(),
+        expand_sz: true,
+    };
+    let clean_fixer = PathCleanupFixer::with_snapshots_root(&mock_clean, snaps_dir.clone());
+    assert!(
+        clean_fixer.plan().is_err(),
+        "only-semicolon PATH must not be flagged for cleanup"
+    );
+
+    // 2. Cleanup 移除与 HKLM 重复的 GitHub CLI，保留尾部分号、引号与 %USERPROFILE%，回滚 byte-for-byte 还原
+    let orig_raw =
+        r#"C:\Tools;"C:\Program Files\Demo";C:\Program Files\GitHub CLI\;%USERPROFILE%\bin;"#;
+    let mock_dup = RawPathMock {
+        raw_user: Mutex::new(orig_raw.to_string()),
+        system_entries: vec![r"C:\Program Files\GitHub CLI".to_string()],
+        exists_map: BTreeMap::new(),
+        expand_sz: true,
+    };
+    let dup_fixer = PathCleanupFixer::with_snapshots_root(&mock_dup, snaps_dir.clone());
+    let (plan, fps) = dup_fixer.plan().unwrap();
+    assert_eq!(plan.diffs[0].before.split('\n').next_back(), Some(""));
+    assert_eq!(plan.diffs[0].after.split('\n').next_back(), Some(""));
+    let receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "path_cleanup",
+        &plan.summary,
+        fps,
+        &[],
+        &plan.diffs,
+    )
+    .unwrap();
+    let st = dup_fixer.apply_verified(&receipt).unwrap();
+    match st {
+        VerifyStatus::Passed { message } => {
+            assert!(
+                message.contains("保留 3 条有效条目"),
+                "valid count must exclude trailing empty segment, got: {message}"
+            );
+        }
+        other => panic!("expected Passed, got {other:?}"),
+    }
+    assert_eq!(
+        *mock_dup.raw_user.lock().unwrap(),
+        r#"C:\Tools;"C:\Program Files\Demo";%USERPROFILE%\bin;"#
+    );
+
+    let rb = rollback_snapshot_with_platform_force_in(
+        &snaps_dir,
+        receipt.snapshot_id(),
+        &mock_dup,
+        false,
+    )
+    .unwrap();
+    assert!(rb.verified);
+    assert!(!rb.needs_confirmation);
+    assert_eq!(*mock_dup.raw_user.lock().unwrap(), orig_raw);
+
+    // 3. Append 在尾部分号前追加新目录，回滚同样 byte-for-byte 还原
+    let app_fixer = PathAppendFixer::with_snapshots_root(
+        &mock_dup,
+        vec![r"C:\NewBin".to_string()],
+        snaps_dir.clone(),
+    );
+    let (app_plan, app_fps) = app_fixer.plan().unwrap();
+    let app_receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "path_append",
+        &app_plan.summary,
+        app_fps,
+        &[],
+        &app_plan.diffs,
+    )
+    .unwrap();
+    let app_st = app_fixer.apply_verified(&app_receipt).unwrap();
+    assert!(matches!(app_st, VerifyStatus::Passed { .. }));
+    assert_eq!(
+        *mock_dup.raw_user.lock().unwrap(),
+        r#"C:\Tools;"C:\Program Files\Demo";C:\Program Files\GitHub CLI\;%USERPROFILE%\bin;C:\NewBin;"#
+    );
+    let app_rb = rollback_snapshot_with_platform_force_in(
+        &snaps_dir,
+        app_receipt.snapshot_id(),
+        &mock_dup,
+        false,
+    )
+    .unwrap();
+    assert!(app_rb.verified);
+    assert_eq!(*mock_dup.raw_user.lock().unwrap(), orig_raw);
+
+    // 4. 用户 PATH 未变但系统 PATH 在预览后变化导致 after 不一致，必须在写入前拒绝
+    let drift_raw = r#"C:\Tools;C:\Program Files\GitHub CLI\;%USERPROFILE%\bin;"#;
+    let mock_drift = RawPathMock {
+        raw_user: Mutex::new(drift_raw.to_string()),
+        system_entries: vec![r"C:\Program Files\GitHub CLI".to_string()],
+        exists_map: BTreeMap::new(),
+        expand_sz: true,
+    };
+    let drift_plan_fixer = PathCleanupFixer::with_snapshots_root(&mock_drift, snaps_dir.clone());
+    let (drift_plan, drift_fps) = drift_plan_fixer.plan().unwrap();
+    let drift_receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "path_cleanup",
+        &drift_plan.summary,
+        drift_fps,
+        &[],
+        &drift_plan.diffs,
+    )
+    .unwrap();
+
+    // 模拟系统 PATH 也把 C:\Tools 加入（用户 PATH 本身未变）
+    let mock_sys_changed = RawPathMock {
+        raw_user: Mutex::new(drift_raw.to_string()),
+        system_entries: vec![
+            r"C:\Program Files\GitHub CLI".to_string(),
+            r"C:\Tools".to_string(),
+        ],
+        exists_map: BTreeMap::new(),
+        expand_sz: true,
+    };
+    let drift_apply_fixer =
+        PathCleanupFixer::with_snapshots_root(&mock_sys_changed, snaps_dir.clone());
+    assert!(
+        drift_apply_fixer.apply_verified(&drift_receipt).is_err(),
+        "apply_verified must reject when recomputed after differs from previewed diff.after"
+    );
+    assert_eq!(*mock_sys_changed.raw_user.lock().unwrap(), drift_raw);
+
+    // 5. 原始 Windows PATH 包含 CR/LF 时，cleanup 和 append 均拒绝生成计划
+    for bad_raw in [
+        "C:\\Tools\nC:\\Other;".to_string(),
+        "C:\\Tools\rC:\\Other;".to_string(),
+    ] {
+        let mock_crlf = RawPathMock {
+            raw_user: Mutex::new(bad_raw),
+            system_entries: vec![r"C:\Windows\System32".to_string()],
+            exists_map: BTreeMap::new(),
+            expand_sz: true,
+        };
+        assert!(
+            PathCleanupFixer::with_snapshots_root(&mock_crlf, snaps_dir.clone())
+                .plan()
+                .is_err()
+        );
+        assert!(PathAppendFixer::with_snapshots_root(
+            &mock_crlf,
+            vec![r"C:\NewBin".to_string()],
+            snaps_dir.clone(),
+        )
+        .plan()
+        .is_err());
+    }
+
+    // 6. 中间空白/仅引号段不计入有效目录数
+    let ws_raw = r#"C:\Tools;   ;"";C:\Program Files\GitHub CLI\;%USERPROFILE%\bin;"#;
+    let mock_ws = RawPathMock {
+        raw_user: Mutex::new(ws_raw.to_string()),
+        system_entries: vec![r"C:\Program Files\GitHub CLI".to_string()],
+        exists_map: BTreeMap::new(),
+        expand_sz: true,
+    };
+    let ws_fixer = PathCleanupFixer::with_snapshots_root(&mock_ws, snaps_dir.clone());
+    let (ws_plan, ws_fps) = ws_fixer.plan().unwrap();
+    let ws_receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "path_cleanup",
+        &ws_plan.summary,
+        ws_fps,
+        &[],
+        &ws_plan.diffs,
+    )
+    .unwrap();
+    match ws_fixer.apply_verified(&ws_receipt).unwrap() {
+        VerifyStatus::Passed { message } => {
+            assert!(
+                message.contains("保留 2 条有效条目"),
+                "valid count must exclude empty/whitespace/quote-only segments, got: {message}"
+            );
+        }
+        other => panic!("expected Passed, got {other:?}"),
+    }
+
+    // 7. 全部移除时 [] 与 "".split(';') == [""] 等效，不得误报校验失败
+    let all_dup_raw = r"C:\Program Files\GitHub CLI";
+    let mock_all_dup = RawPathMock {
+        raw_user: Mutex::new(all_dup_raw.to_string()),
+        system_entries: vec![r"C:\Program Files\GitHub CLI".to_string()],
+        exists_map: BTreeMap::new(),
+        expand_sz: true,
+    };
+    let all_dup_fixer = PathCleanupFixer::with_snapshots_root(&mock_all_dup, snaps_dir.clone());
+    let (all_plan, all_fps) = all_dup_fixer.plan().unwrap();
+    let all_receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "path_cleanup",
+        &all_plan.summary,
+        all_fps,
+        &[],
+        &all_plan.diffs,
+    )
+    .unwrap();
+    match all_dup_fixer.apply_verified(&all_receipt).unwrap() {
+        VerifyStatus::Passed { message } => {
+            assert!(message.contains("保留 0 条有效条目"), "got: {message}");
+        }
+        other => panic!("full removal must pass, got {other:?}"),
+    }
+    assert_eq!(*mock_all_dup.raw_user.lock().unwrap(), "");
+    let all_rb = rollback_snapshot_with_platform_force_in(
+        &snaps_dir,
+        all_receipt.snapshot_id(),
+        &mock_all_dup,
+        false,
+    )
+    .unwrap();
+    assert!(all_rb.verified);
+    assert_eq!(*mock_all_dup.raw_user.lock().unwrap(), all_dup_raw);
+}
+
+#[test]
+fn reg_pi_1_10_extensions_override_semantics_and_readonly() {
+    use envpulse_core::model::{PluginHost, PluginSourceKind};
+    use envpulse_core::repair::plugin_fixer::{
+        toggle_pi_extension_entry_json, validate_pi_global_ext_key, PluginToggleFixer,
+    };
+    use envpulse_core::repair::snapshot::create_snapshot_with_diffs_in;
+    use envpulse_core::scanner::plugin::scan_pi_plugins_in;
+
+    let tmp = TempDir::new().unwrap();
+    let snaps_dir = tmp.path().join("snapshots");
+    let pi_dir = tmp.path().join("pi-agent");
+    let ext_dir = pi_dir.join("extensions");
+    let dir_ext = ext_dir.join("bundle-ext");
+    fs::create_dir_all(&dir_ext).unwrap();
+    fs::write(dir_ext.join("index.ts"), "export default {}\n").unwrap();
+    fs::write(ext_dir.join("alpha.ts"), "export default {}\n").unwrap();
+    fs::write(ext_dir.join("beta.js"), "export default {}\n").unwrap();
+    fs::write(ext_dir.join("gamma.mjs"), "export default {}\n").unwrap();
+
+    let proj_dir = tmp.path().join("project");
+    let proj_ext_dir = proj_dir.join(".pi").join("extensions");
+    fs::create_dir_all(&proj_ext_dir).unwrap();
+    fs::write(proj_ext_dir.join("local.ts"), "export default {}\n").unwrap();
+
+    let settings_path = pi_dir.join("settings.json");
+    let init_settings = "\u{feff}{\n  // keep comment\n  \"theme\": \"dark\",\n  \"disabledExtensions\": [\"legacy-keep\"]\n}\n";
+    fs::write(&settings_path, init_settings).unwrap();
+
+    let plat = current_platform();
+
+    // 1. 初始扫描：global 单文件 .ts/.js 可切换且 toggle_key 含扩展名；项目级/目录/.mjs 只读
+    let mut plugins = Vec::new();
+    scan_pi_plugins_in(&pi_dir, Some(&proj_dir), plat.as_ref(), &mut plugins);
+    let alpha = plugins
+        .iter()
+        .find(|p| p.id == "pi:global:alpha")
+        .expect("global alpha.ts must be discovered");
+    assert!(alpha.enabled);
+    assert!(alpha.can_toggle);
+    assert_eq!(alpha.toggle_key.as_deref(), Some("extensions/alpha.ts"));
+
+    let beta = plugins.iter().find(|p| p.id == "pi:global:beta").unwrap();
+    assert!(beta.can_toggle);
+    assert_eq!(beta.toggle_key.as_deref(), Some("extensions/beta.js"));
+
+    let gamma = plugins.iter().find(|p| p.id == "pi:global:gamma").unwrap();
+    assert!(!gamma.can_toggle);
+
+    let bundle = plugins
+        .iter()
+        .find(|p| p.id == "pi:global:bundle-ext")
+        .unwrap();
+    assert!(!bundle.can_toggle);
+
+    let proj_local = plugins.iter().find(|p| p.id == "pi:project:local").unwrap();
+    assert!(!proj_local.can_toggle);
+    assert!(!plugins
+        .iter()
+        .any(|item| !item.can_toggle && item.can_trash));
+
+    // 2. 通过 PluginToggleFixer 禁用 alpha.ts：写入 -extensions/alpha.ts，保留注释/BOM/disabledExtensions，验证通过
+    let dis_fixer = PluginToggleFixer::new(
+        PluginHost::Pi,
+        "global".to_string(),
+        "extensions/alpha.ts".to_string(),
+        "alpha".to_string(),
+        settings_path.clone(),
+        false,
+    )
+    .unwrap()
+    .with_snapshots_root(snaps_dir.clone());
+    let (dis_plan, dis_fps) = dis_fixer.plan().unwrap();
+    let dis_receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "plugin_toggle",
+        &dis_plan.summary,
+        dis_fps,
+        &[settings_path.as_path()],
+        &dis_plan.diffs,
+    )
+    .unwrap();
+    assert!(matches!(
+        dis_fixer.apply_verified(&dis_receipt).unwrap(),
+        VerifyStatus::Passed { .. }
+    ));
+
+    let after_dis = fs::read_to_string(&settings_path).unwrap();
+    assert!(after_dis.starts_with('\u{feff}'));
+    assert!(after_dis.contains("// keep comment"));
+    assert!(after_dis.contains("\"legacy-keep\""));
+    assert!(after_dis.contains("\"-extensions/alpha.ts\""));
+
+    // 复扫确认已禁用，且 -extensions/alpha.ts 绝不被误报为独立 PackageRef 插件
+    let mut plugins_dis = Vec::new();
+    scan_pi_plugins_in(&pi_dir, Some(&proj_dir), plat.as_ref(), &mut plugins_dis);
+    let alpha_dis = plugins_dis
+        .iter()
+        .find(|p| p.id == "pi:global:alpha")
+        .unwrap();
+    assert!(!alpha_dis.enabled);
+    assert!(alpha_dis.can_toggle);
+    assert!(!plugins_dis
+        .iter()
+        .any(|p| p.source_kind == PluginSourceKind::PackageRef && p.name.starts_with('-')));
+
+    // 幂等重复禁用不产生重复条目
+    let after_dis_twice =
+        toggle_pi_extension_entry_json(&after_dis, "extensions/alpha.ts", false).unwrap();
+    assert_eq!(after_dis_twice.matches("-extensions/alpha.ts").count(), 1);
+
+    let overrides = r#"{"extensions":["-extensions/Alpha.ts","+extensions/alpha.ts"]}"#;
+    let disabled = toggle_pi_extension_entry_json(overrides, "extensions/alpha.ts", false).unwrap();
+    assert!(disabled.contains("-extensions/alpha.ts"));
+    let enabled = toggle_pi_extension_entry_json(&disabled, "extensions/alpha.ts", true).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&enabled).unwrap(),
+        serde_json::from_str::<serde_json::Value>(overrides).unwrap()
+    );
+    assert!(toggle_pi_extension_entry_json(
+        r#"{"extensions":[false]}"#,
+        "extensions/alpha.ts",
+        false
+    )
+    .is_err());
+
+    // 3. 重新启用 alpha.ts：移除 -extensions/alpha.ts，复扫确认恢复启用
+    let en_fixer = PluginToggleFixer::new(
+        PluginHost::Pi,
+        "global".to_string(),
+        "extensions/alpha.ts".to_string(),
+        "alpha".to_string(),
+        settings_path.clone(),
+        true,
+    )
+    .unwrap()
+    .with_snapshots_root(snaps_dir.clone());
+    let (en_plan, en_fps) = en_fixer.plan().unwrap();
+    let en_receipt = create_snapshot_with_diffs_in(
+        &snaps_dir,
+        "plugin_toggle",
+        &en_plan.summary,
+        en_fps,
+        &[settings_path.as_path()],
+        &en_plan.diffs,
+    )
+    .unwrap();
+    assert!(matches!(
+        en_fixer.apply_verified(&en_receipt).unwrap(),
+        VerifyStatus::Passed { .. }
+    ));
+    let mut plugins_en = Vec::new();
+    scan_pi_plugins_in(&pi_dir, Some(&proj_dir), plat.as_ref(), &mut plugins_en);
+    assert!(
+        plugins_en
+            .iter()
+            .find(|p| p.id == "pi:global:alpha")
+            .unwrap()
+            .enabled
+    );
+
+    // 4. +/- 优先级、! glob 只读、plain 显式声明只读、规则项不误报为独立插件
+    let both_rules = r#"{"extensions": ["+extensions/alpha.ts", "-extensions/alpha.ts", "+extensions/beta.js"]}"#;
+    fs::write(&settings_path, both_rules).unwrap();
+    let mut plugins_both = Vec::new();
+    scan_pi_plugins_in(&pi_dir, None, plat.as_ref(), &mut plugins_both);
+    assert!(
+        !plugins_both
+            .iter()
+            .find(|p| p.id == "pi:global:alpha")
+            .unwrap()
+            .enabled
+    );
+    assert!(!plugins_both
+        .iter()
+        .any(|p| p.source_kind == PluginSourceKind::PackageRef
+            && (p.name.starts_with('+') || p.name.starts_with('-') || p.name.starts_with('!'))));
+
+    let glob_rules = r#"{"extensions": ["!extensions/*.ts"]}"#;
+    fs::write(&settings_path, glob_rules).unwrap();
+    let mut plugins_glob = Vec::new();
+    scan_pi_plugins_in(&pi_dir, None, plat.as_ref(), &mut plugins_glob);
+    assert!(!plugins_glob.iter().any(|item| item.can_trash));
+    assert!(
+        !plugins_glob
+            .iter()
+            .find(|p| p.id == "pi:global:alpha")
+            .unwrap()
+            .can_toggle
+    );
+    assert!(!plugins_glob
+        .iter()
+        .any(|p| p.source_kind == PluginSourceKind::PackageRef && p.name.starts_with('!')));
+    assert!(toggle_pi_extension_entry_json(glob_rules, "extensions/alpha.ts", false).is_err());
+
+    let plain_rules = r#"{"extensions": ["./extensions/alpha.ts"]}"#;
+    fs::write(&settings_path, plain_rules).unwrap();
+    let mut plugins_plain = Vec::new();
+    scan_pi_plugins_in(&pi_dir, None, plat.as_ref(), &mut plugins_plain);
+    assert!(
+        !plugins_plain
+            .iter()
+            .find(|p| p.id == "pi:global:alpha")
+            .unwrap()
+            .can_toggle
+    );
+    assert!(!plugins_plain
+        .iter()
+        .any(|p| p.source_kind == PluginSourceKind::PackageRef));
+    assert!(toggle_pi_extension_entry_json(plain_rules, "extensions/alpha.ts", false).is_err());
+
+    // 5. 拒绝项目级写入与非法 key
+    assert!(PluginToggleFixer::new(
+        PluginHost::Pi,
+        "project".to_string(),
+        "extensions/alpha.ts".to_string(),
+        "alpha".to_string(),
+        settings_path,
+        false,
+    )
+    .is_err());
+    for bad_key in [
+        "alpha",
+        "extensions/alpha.mjs",
+        "extensions/sub/index.ts",
+        "-extensions/alpha.ts",
+        "extensions/../alpha.ts",
+        "extensions/*.ts",
+    ] {
+        assert!(
+            validate_pi_global_ext_key(bad_key).is_err(),
+            "expected invalid key rejected: {bad_key}"
+        );
+    }
+}
+
+#[test]
+fn reg_markdown_report_neutral_dns_webrtc_and_http_403_wording() {
+    use envpulse_core::doctor::report::generate_markdown_report;
+    use envpulse_core::model::{
+        CacheHealthReport, EndpointProbeResult, EndpointStatus, EnvironmentSnapshot,
+        FullScanReport, LeakReport, LocalProxyCheck, McpSkillReport, NetworkHealthReport,
+        PathHealthReport, PluginReport, ReadinessReport, WebRtcLeakStatus,
+    };
+
+    let make_report = |leak_report: LeakReport| FullScanReport {
+        snapshot: EnvironmentSnapshot {
+            snapshot_version: "0.1".to_string(),
+            scan_id: "md-test".to_string(),
+            platform: "windows".to_string(),
+            host_fingerprint: None,
+            network_refresh_id: None,
+            scanned_at_epoch_ms: 0,
+            duration_ms: 10,
+            tools: Vec::new(),
+            network: NetworkHealthReport {
+                direct_ip: None,
+                proxy_ip: None,
+                endpoints: vec![EndpointProbeResult {
+                    name: "Example".to_string(),
+                    url: "https://example.com".to_string(),
+                    status: EndpointStatus::BlockedOrForbidden { status_code: 403 },
+                }],
+                local_check: LocalProxyCheck::default(),
+                leak_report,
+                agent_egress: Vec::new(),
+            },
+            findings: Vec::new(),
+        },
+        path_report: PathHealthReport::default(),
+        mcp_skill_report: McpSkillReport {
+            mcp_servers: Vec::new(),
+            skills: Vec::new(),
+            config_errors: Vec::new(),
+        },
+        cache_report: CacheHealthReport {
+            items: Vec::new(),
+            total_safe_cache_bytes: 0,
+            total_protected_bytes: 0,
+            total_orphan_bytes: 0,
+        },
+        plugin_report: PluginReport::default(),
+        shared_skills: Vec::new(),
+        readiness_report: ReadinessReport::default(),
+        egress_lookup_links: Vec::new(),
+        offline_mode: false,
+        rules_source: "embedded".to_string(),
+    };
+
+    let md_empty = generate_markdown_report(
+        &make_report(LeakReport {
+            ipv6: Ipv6LeakStatus::CheckFailed {
+                reason: "timeout".to_string(),
+            },
+            dns: DnsLeakStatus::Safe {
+                dns_exit_ip: None,
+                country_code: None,
+            },
+            webrtc: WebRtcLeakStatus::Safe { srflx_ips: vec![] },
+        }),
+        None,
+    );
+    assert!(md_empty.contains("HTTP 403"));
+    assert!(!md_empty.contains("地区受限"));
+    assert!(md_empty.contains("WebRTC 未获取反射地址/未知 (srflx=0 项)"));
+    assert!(md_empty.contains("DNS 未确认"));
+
+    let md_unknown_dns = generate_markdown_report(
+        &make_report(LeakReport {
+            ipv6: Ipv6LeakStatus::Safe {
+                direct_ipv6: None,
+                proxy_ipv6: None,
+                country_code: Some("US".to_string()),
+            },
+            dns: DnsLeakStatus::Safe {
+                dns_exit_ip: Some("203.0.113.8".to_string()),
+                country_code: Some("UNKNOWN".to_string()),
+            },
+            webrtc: WebRtcLeakStatus::Safe {
+                srflx_ips: vec!["198.51.100.1".to_string()],
+            },
+        }),
+        None,
+    );
+    assert!(md_unknown_dns.contains("DNS 未确认"));
+    assert!(md_unknown_dns.contains("IPv6 未确认"));
+    assert!(md_unknown_dns.contains("WebRTC 未发现泄露 (srflx=1 项)"));
+
+    let md_known_and_fake = generate_markdown_report(
+        &make_report(LeakReport {
+            ipv6: Ipv6LeakStatus::Ipv6Disabled,
+            dns: DnsLeakStatus::FakeIpTakenOver {
+                resolved_ip: "198.18.0.5".to_string(),
+            },
+            webrtc: WebRtcLeakStatus::Unchecked,
+        }),
+        None,
+    );
+    assert!(md_known_and_fake.contains("Fake-IP 已接管本次解析 (198.18.0.5)"));
+    assert!(!md_known_and_fake.contains("无本地 DNS 泄露"));
+
+    let md_dns_known = generate_markdown_report(
+        &make_report(LeakReport {
+            ipv6: Ipv6LeakStatus::Ipv6Disabled,
+            dns: DnsLeakStatus::Safe {
+                dns_exit_ip: Some("203.0.113.8".to_string()),
+                country_code: Some("US".to_string()),
+            },
+            webrtc: WebRtcLeakStatus::Unchecked,
+        }),
+        None,
+    );
+    assert!(md_dns_known.contains("DNS 未发现泄露"));
+    assert!(md_dns_known.contains("US"));
+}
+
+#[test]
+fn reg_dns_txt_parsing_and_anti_flap_samples() {
+    use envpulse_core::probe::leak::{
+        classify_dns_leak_samples, extract_dns_resolver_ip_from_txt_records,
+    };
+
+    // Akamai whoami：优先取 "ns"，忽略 "ip" / "ecs"
+    let aka_records = vec![
+        "\"ecs\" \"198.51.100.0/24\"".to_string(),
+        "\"ip\" \"198.51.100.9\"".to_string(),
+        "\"ns\" \"203.0.113.53\"".to_string(),
+    ];
+    assert_eq!(
+        extract_dns_resolver_ip_from_txt_records("whoami.ds.akahelp.net.", &aka_records).as_deref(),
+        Some("203.0.113.53")
+    );
+
+    // Google o-o：跳过 edns0-client-subnet
+    let google_records = vec![
+        "edns0-client-subnet 198.51.100.0/24".to_string(),
+        "203.0.113.54".to_string(),
+    ];
+    assert_eq!(
+        extract_dns_resolver_ip_from_txt_records("o-o.myaddr.l.google.com.", &google_records)
+            .as_deref(),
+        Some("203.0.113.54")
+    );
+
+    let restricted = vec!["CN".to_string(), "HK".to_string()];
+    let fake_ip: std::net::IpAddr = "198.18.0.9".parse().unwrap();
+    let real_ip: std::net::IpAddr = "104.18.7.192".parse().unwrap();
+
+    assert!(matches!(
+        classify_dns_leak_samples(
+            &[real_ip],
+            true,
+            &[("223.5.5.5".to_string(), Some("CN".to_string()))],
+            Some("UNKNOWN"),
+            &restricted,
+        ),
+        DnsLeakStatus::CheckFailed { .. }
+    ));
+
+    // 命中 Fake-IP 优先返回 FakeIpTakenOver
+    assert!(matches!(
+        classify_dns_leak_samples(&[fake_ip], true, &[], Some("US"), &restricted),
+        DnsLeakStatus::FakeIpTakenOver { .. }
+    ));
+
+    // 无样本返回中性 CheckFailed，而非 Safe
+    assert!(matches!(
+        classify_dns_leak_samples(&[real_ip], true, &[], Some("US"), &restricted),
+        DnsLeakStatus::CheckFailed { .. }
+    ));
+
+    // Fake-IP 解析失败 + 仅有单一已识别受限样本（即使第二样本为 UNKNOWN）-> 中性 CheckFailed
+    assert!(matches!(
+        classify_dns_leak_samples(
+            &[],
+            false,
+            &[("223.5.5.5".to_string(), Some("CN".to_string()))],
+            Some("US"),
+            &restricted,
+        ),
+        DnsLeakStatus::CheckFailed { .. }
+    ));
+    assert!(matches!(
+        classify_dns_leak_samples(
+            &[],
+            false,
+            &[
+                ("223.5.5.5".to_string(), Some("CN".to_string())),
+                ("203.0.113.1".to_string(), Some("UNKNOWN".to_string())),
+            ],
+            Some("US"),
+            &restricted,
+        ),
+        DnsLeakStatus::CheckFailed { .. }
+    ));
+
+    // 多源归属不一致（分流/波动）-> 中性 CheckFailed
+    assert!(matches!(
+        classify_dns_leak_samples(
+            &[real_ip],
+            true,
+            &[
+                ("223.5.5.5".to_string(), Some("CN".to_string())),
+                ("8.8.8.8".to_string(), Some("US".to_string())),
+            ],
+            Some("US"),
+            &restricted,
+        ),
+        DnsLeakStatus::CheckFailed { .. }
+    ));
+
+    // 两个独立受限样本交叉确认 -> 确定 DnsLeak（不隐藏真实泄露）
+    assert!(matches!(
+        classify_dns_leak_samples(
+            &[],
+            false,
+            &[
+                ("223.5.5.5".to_string(), Some("CN".to_string())),
+                ("119.29.29.29".to_string(), Some("CN".to_string())),
+            ],
+            Some("US"),
+            &restricted,
+        ),
+        DnsLeakStatus::DnsLeak { .. }
+    ));
+
+    // 非 Fake-IP 正常解析 + 单一受限样本 -> DnsLeak
+    assert!(matches!(
+        classify_dns_leak_samples(
+            &[real_ip],
+            true,
+            &[("223.5.5.5".to_string(), Some("CN".to_string()))],
+            Some("US"),
+            &restricted,
+        ),
+        DnsLeakStatus::DnsLeak { .. }
+    ));
+}
+
+#[test]
+fn reg_ipv6_multi_endpoint_fallback_and_error_classification() {
+    use envpulse_core::probe::leak::probe_ipv6_addr_with_endpoints;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_stub(status_line: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. 主端点 503 失败时自动回退至备用端点拿到合法 IPv6
+        let bad_url = spawn_stub("503 Service Unavailable", "oops").await;
+        let ok_url = spawn_stub("200 OK", "2001:db8::42\n").await;
+        let got = probe_ipv6_addr_with_endpoints(&client, &[&bad_url, &ok_url], 1500)
+            .await
+            .unwrap();
+        assert_eq!(got, "2001:db8::42");
+
+        // 2. IPv4-only / 500 响应被拒绝并给出不含 IP 的分类错误
+        let v4_url = spawn_stub("200 OK", "203.0.113.5").await;
+        let err_url = spawn_stub("500 Internal Server Error", "err").await;
+        let err = probe_ipv6_addr_with_endpoints(&client, &[&v4_url, &err_url], 1500)
+            .await
+            .unwrap_err();
+        assert!(!err.contains("203.0.113.5"));
+        assert!(err.contains("invalid_ipv6_body"));
+        assert!(err.contains("http_500"));
+
+        for address in ["::1", "::ffff:203.0.113.2", "fd00::1", "ff02::1"] {
+            let url = spawn_stub("200 OK", address).await;
+            assert!(probe_ipv6_addr_with_endpoints(&client, &[&url], 1500)
+                .await
+                .unwrap_err()
+                .contains("invalid_ipv6_body"));
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            probe_ipv6_addr_with_endpoints(&client, &[&url], 200),
+        )
+        .await;
+        server.abort();
+        assert!(result.unwrap().unwrap_err().contains("IPv6 探测超时"));
+    });
+}
+
+#[test]
+fn reg_webrtc_runtime_distinguishes_missing_evidence_from_success() {
+    use envpulse_core::model::WebRtcGatherOutcome;
+    use envpulse_core::probe::leak::evaluate_webrtc_candidates_async;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let outcome = WebRtcGatherOutcome::StunError;
+        let empty = evaluate_webrtc_candidates_async(&[], outcome, None, None, &[], false).await;
+        assert!(matches!(
+            empty,
+            WebRtcLeakStatus::CheckFailed {
+                reason: WebRtcGatherOutcome::StunError
+            }
+        ));
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap()["reason"],
+            "stun_error"
+        );
+        let offline = evaluate_webrtc_candidates_async(&[], outcome, None, None, &[], true).await;
+        assert!(matches!(offline, WebRtcLeakStatus::Offline));
+        let candidate = WebRtcCandidate {
+            candidate_type: "srflx".into(),
+            ip: "203.0.113.77".into(),
+            protocol: "udp".into(),
+        };
+        let partial = evaluate_webrtc_candidates_async(
+            &[candidate],
+            outcome,
+            Some("203.0.113.77"),
+            Some("US"),
+            &[],
+            false,
+        )
+        .await;
+        assert!(matches!(partial, WebRtcLeakStatus::Safe { .. }));
+        assert!(!partial.log_summary().contains("203.0.113.77"));
+    });
 }

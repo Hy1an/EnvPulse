@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   Check,
   CheckCircle2,
   Copy,
+  Cpu,
+  Download,
+  ExternalLink,
   EyeOff,
   FolderOpen,
   Info,
@@ -14,9 +17,10 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  ShieldCheck,
-  Sparkles,
+  RotateCcw,
+  SlidersHorizontal,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { ToggleSwitch } from "../components/Visuals";
 import type {
@@ -27,14 +31,28 @@ import type {
   ExitIpInfo,
   ThemePreference,
 } from "../types";
-import { maskPath, maskPublicIp, maskRelayHost } from "../utils";
+import {
+  isUnknownCountryCode,
+  maskPath,
+  maskPublicIp,
+  maskRelayHost,
+} from "../utils";
 
-type SectionId = "general" | "privacy" | "network" | "ai" | "rules" | "about";
+type SectionId =
+  | "general"
+  | "network"
+  | "ai"
+  | "privacy"
+  | "rules"
+  | "data"
+  | "about";
 
 export function SettingsPage({
   settings,
   onUpdateSettings,
+  onResetSettings,
   onReloadScan,
+  onOpenUrl,
   isDark,
   cardCls,
   subtleCls,
@@ -46,7 +64,9 @@ export function SettingsPage({
 }: {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onResetSettings: () => void;
   onReloadScan: () => Promise<void>;
+  onOpenUrl: (url: string) => void;
   isDark: boolean;
   cardCls: string;
   subtleCls: string;
@@ -77,6 +97,12 @@ export function SettingsPage({
   const [newIpUrl, setNewIpUrl] = useState("");
   const [ipTestMsg, setIpTestMsg] = useState<string | null>(null);
   const [ipTesting, setIpTesting] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<{
+    tone: "ok" | "danger";
+    text: string;
+  } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     void invoke<string>("get_app_data_dir_cmd")
@@ -126,8 +152,17 @@ export function SettingsPage({
 
   const handleSaveKey = async () => {
     setByokKeyMsg(null);
+    if (!apiKeyInput.trim()) {
+      setByokKeyMsg({
+        tone: "danger",
+        text: hasKey
+          ? "请输入新的 API Key 再点保存；如需删除已存 Key，请点击「清除」"
+          : "请输入有效的 API Key 后再保存",
+      });
+      return;
+    }
     try {
-      await invoke("save_byok_key_cmd", { apiKey: apiKeyInput });
+      await invoke("save_byok_key_cmd", { apiKey: apiKeyInput.trim() });
       const stored = await invoke<boolean>("has_byok_key_cmd");
       setHasKey(stored);
       setApiKeyInput("");
@@ -205,6 +240,7 @@ export function SettingsPage({
       baseUrl: base,
       model: settings.byokModel,
       unsavedApiKey: apiKeyInput.trim() || null,
+      protocol: settings.byokProtocol ?? "openai_chat",
     }).catch((e) => ({ ok: false, message: String(e), latency_ms: 0 }));
     setByokResult(res);
     setByokTesting(false);
@@ -244,8 +280,11 @@ export function SettingsPage({
     setIpTestMsg(null);
     try {
       const info = await invoke<ExitIpInfo>("test_ip_provider_cmd", { url });
+      const countryLabel = isUnknownCountryCode(info.country_code)
+        ? "地区未知"
+        : info.country_code;
       setIpTestMsg(
-        `测试成功：${maskPublicIp(info.ip, settings.privacyMask)} (${info.country_code})`,
+        `测试成功：${maskPublicIp(info.ip, settings.privacyMask)} (${countryLabel})`,
       );
       if (!onlyTest) {
         const name = newIpName.trim() || parsed.hostname;
@@ -268,14 +307,147 @@ export function SettingsPage({
     }
   };
 
+  const handleExportSettingsJson = () => {
+    try {
+      const payload = {
+        schema: "envpulse-settings-v1",
+        exportedAt: new Date().toISOString(),
+        settings: {
+          theme: settings.theme,
+          privacyMask: settings.privacyMask,
+          autoScanOnLaunch: settings.autoScanOnLaunch,
+          offline: settings.offline,
+          preferredIpProvider: settings.preferredIpProvider,
+          customIpProviders: settings.customIpProviders ?? [],
+          customProxyPort: settings.customProxyPort,
+          probeTimeoutMs: settings.probeTimeoutMs,
+          byokProtocol: settings.byokProtocol ?? "openai_chat",
+          byokBaseUrl: settings.byokBaseUrl,
+          byokModel: settings.byokModel,
+          ignoredRuleCodes: settings.ignoredRuleCodes,
+          sharedSkillsDir: settings.sharedSkillsDir ?? "",
+        },
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `envpulse-settings-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupMsg({
+        tone: "ok",
+        text: "已导出偏好设置 JSON（不含任何 API Key 或本地凭据）",
+      });
+    } catch (e) {
+      setBackupMsg({ tone: "danger", text: `导出配置失败：${String(e)}` });
+    }
+  };
+
+  const handleImportSettingsFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const src =
+        parsed &&
+        typeof parsed.settings === "object" &&
+        parsed.settings !== null
+          ? (parsed.settings as Record<string, unknown>)
+          : parsed;
+      const patch: Partial<AppSettings> = {};
+      if (src.theme === "dark" || src.theme === "light" || src.theme === "system") {
+        patch.theme = src.theme;
+      }
+      if (typeof src.privacyMask === "boolean") patch.privacyMask = src.privacyMask;
+      if (typeof src.autoScanOnLaunch === "boolean") {
+        patch.autoScanOnLaunch = src.autoScanOnLaunch;
+      }
+      if (typeof src.offline === "boolean") patch.offline = src.offline;
+      if (typeof src.preferredIpProvider === "string") {
+        patch.preferredIpProvider = src.preferredIpProvider;
+      }
+      if (Array.isArray(src.customIpProviders)) {
+        patch.customIpProviders = src.customIpProviders
+          .filter(
+            (x): x is CustomIpProvider =>
+              Boolean(x) &&
+              typeof x === "object" &&
+              typeof (x as CustomIpProvider).id === "string" &&
+              typeof (x as CustomIpProvider).name === "string" &&
+              typeof (x as CustomIpProvider).url === "string" &&
+              ((x as CustomIpProvider).url.trim().startsWith("http://") ||
+                (x as CustomIpProvider).url.trim().startsWith("https://")),
+          )
+          .map((x) => ({
+            id: x.id,
+            name: x.name,
+            url: x.url.trim(),
+            enabled: typeof x.enabled === "boolean" ? x.enabled : true,
+          }));
+      }
+      if (typeof src.customProxyPort === "string") {
+        patch.customProxyPort = src.customProxyPort;
+      }
+      if (
+        typeof src.probeTimeoutMs === "number" &&
+        src.probeTimeoutMs >= 800 &&
+        src.probeTimeoutMs <= 5000
+      ) {
+        patch.probeTimeoutMs = src.probeTimeoutMs;
+      }
+      if (
+        src.byokProtocol === "openai_chat" ||
+        src.byokProtocol === "openai_responses" ||
+        src.byokProtocol === "anthropic" ||
+        src.byokProtocol === "gemini"
+      ) {
+        patch.byokProtocol = src.byokProtocol;
+      }
+      if (typeof src.byokBaseUrl === "string") patch.byokBaseUrl = src.byokBaseUrl;
+      if (typeof src.byokModel === "string") patch.byokModel = src.byokModel;
+      if (Array.isArray(src.ignoredRuleCodes)) {
+        patch.ignoredRuleCodes = src.ignoredRuleCodes.filter(
+          (c): c is string => typeof c === "string" && c.trim().length > 0,
+        );
+      }
+      if (typeof src.sharedSkillsDir === "string") {
+        patch.sharedSkillsDir = src.sharedSkillsDir;
+      }
+      if (Object.keys(patch).length === 0) {
+        setBackupMsg({
+          tone: "danger",
+          text: "未在导入文件中识别到有效的 EnvPulse 设置字段",
+        });
+        return;
+      }
+      onUpdateSettings(patch);
+      setBackupMsg({
+        tone: "ok",
+        text: `已导入并应用 ${Object.keys(patch).length} 项偏好设置`,
+      });
+    } catch (err) {
+      setBackupMsg({ tone: "danger", text: `导入配置失败：${String(err)}` });
+    }
+  };
+
   const navItems: Array<{ id: SectionId; label: string; icon: typeof Palette }> =
     [
-      { id: "general", label: "通用与外观", icon: Palette },
-      { id: "privacy", label: "隐私脱敏", icon: EyeOff },
-      { id: "network", label: "扫描与网络", icon: Network },
-      { id: "ai", label: "AI 急诊室", icon: Sparkles },
-      { id: "rules", label: "规则与白名单", icon: ShieldCheck },
-      { id: "about", label: "数据与关于", icon: Info },
+      { id: "general", label: "常规设置", icon: Palette },
+      { id: "network", label: "网络探测", icon: Network },
+      { id: "ai", label: "诊断模型", icon: Cpu },
+      { id: "privacy", label: "隐私保护", icon: EyeOff },
+      { id: "rules", label: "规则管理", icon: SlidersHorizontal },
+      { id: "data", label: "数据备份", icon: FolderOpen },
+      { id: "about", label: "关于", icon: Info },
     ];
 
   return (
@@ -291,7 +463,7 @@ export function SettingsPage({
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13.5px] transition ${
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
                   active
                     ? `${subtleCls} font-semibold`
                     : `${textSecondary} hover:opacity-80`
@@ -310,7 +482,7 @@ export function SettingsPage({
         {section === "general" && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-sm font-semibold">外观主题</h3>
+              <h3 className="text-[15px] font-semibold">外观主题</h3>
               <p className={`mt-0.5 ${textMuted}`}>
                 选择界面配色方案，支持跟随 Windows 系统深浅色切换
               </p>
@@ -320,21 +492,21 @@ export function SettingsPage({
                     {
                       id: "dark" as ThemePreference,
                       label: "深色",
-                      bg: "#0B0B0D",
-                      card: "#131316",
+                      bg: "#0E1014",
+                      card: "#15181E",
                       bar: "#E4E4E7",
                     },
                     {
                       id: "light" as ThemePreference,
                       label: "浅色",
-                      bg: "#FAFAFA",
+                      bg: "#F6F7F9",
                       card: "#FFFFFF",
                       bar: "#18181B",
                     },
                     {
                       id: "system" as ThemePreference,
                       label: "跟随系统",
-                      bg: "linear-gradient(135deg, #0B0B0D 50%, #FAFAFA 50%)",
+                      bg: "linear-gradient(135deg, #0E1014 50%, #F6F7F9 50%)",
                       card: "#71717A",
                       bar: "#A1A1AA",
                     },
@@ -349,7 +521,7 @@ export function SettingsPage({
                       className={`rounded-xl border p-2.5 text-left transition ${
                         selected
                           ? isDark
-                            ? "border-zinc-100 bg-[#1A1A1F]"
+                            ? "border-zinc-100 bg-[#1C2028]"
                             : "border-zinc-900 bg-zinc-50"
                           : isDark
                             ? "border-white/[0.07] hover:border-white/[0.16]"
@@ -388,12 +560,12 @@ export function SettingsPage({
               </div>
             </div>
 
-            <div className={`space-y-3 border-t pt-4 ${dividerCls}`}>
+            <div className={`space-y-4 border-t pt-4 ${dividerCls}`}>
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <div className="font-semibold">启动时自动体检</div>
                   <div className={`mt-0.5 ${textMuted}`}>
-                    打开桌面端后若无缓存结果或超时，自动触发后台并发体检
+                    打开应用时先展示上次结果，同时在后台自动刷新最新状态
                   </div>
                 </div>
                 <ToggleSwitch
@@ -406,6 +578,39 @@ export function SettingsPage({
                   isDark={isDark}
                 />
               </div>
+
+              <div className={`space-y-1.5 border-t pt-4 ${dividerCls}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-semibold">
+                    共享 Skill 源库目录（留空使用默认路径）
+                  </label>
+                  {Boolean(settings.sharedSkillsDir?.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ sharedSkillsDir: "" })}
+                      className={`text-xs ${textMuted} hover:underline`}
+                    >
+                      恢复默认路径
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={settings.sharedSkillsDir ?? ""}
+                  onChange={(e) =>
+                    onUpdateSettings({ sharedSkillsDir: e.target.value })
+                  }
+                  placeholder={`默认: ${maskPath(
+                    defaultSkillsDir || "%LOCALAPPDATA%\\envpulse\\skills",
+                    settings.privacyMask,
+                  )}`}
+                  className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
+                    isDark
+                      ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
+                      : "border-zinc-200 bg-zinc-50 text-zinc-900"
+                  }`}
+                />
+              </div>
             </div>
           </div>
         )}
@@ -414,9 +619,9 @@ export function SettingsPage({
           <div className="space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h3 className="text-sm font-semibold">隐私脱敏</h3>
+                <h3 className="text-[15px] font-semibold">隐私保护</h3>
                 <p className={`mt-0.5 ${textMuted}`}>
-                  借鉴 Magpie 隐私掩码机制，保护本机路径、公网 IP、自定义中转域名与 API 凭证
+                  保护本机用户名路径、公网 IP、自定义中转域名、API 凭证，避免截屏或分享报告时泄露
                 </p>
               </div>
               <span
@@ -518,7 +723,7 @@ export function SettingsPage({
 
         {section === "network" && (
           <div className="space-y-4">
-            <h3 className="text-sm font-semibold">扫描与网络探测</h3>
+            <h3 className="text-[15px] font-semibold">网络探测</h3>
 
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -541,7 +746,7 @@ export function SettingsPage({
                 <div className="mb-1.5 flex items-center justify-between">
                   <span className="font-semibold">出口 IP 画像数据源（自动多源兜底）</span>
                   <span className={textMuted}>
-                    内置 7 源按顺序高可用兜底
+                    内置 10 源按顺序高可用兜底
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -550,10 +755,13 @@ export function SettingsPage({
                     { id: "ipapi_is", label: "ipapi.is" },
                     { id: "ip_api_com", label: "ip-api.com" },
                     { id: "ipwho_is", label: "ipwho.is" },
+                    { id: "cloudflare_trace", label: "Cloudflare Trace" },
+                    { id: "ipify", label: "api.ipify.org" },
                     { id: "ip_sb", label: "api.ip.sb" },
                     { id: "ipinfo_io", label: "ipinfo.io" },
                     { id: "ipapi_co", label: "ipapi.co" },
                     { id: "ifconfig_co", label: "ifconfig.co" },
+                    { id: "myip_com", label: "api.myip.com" },
                   ].map((p) => (
                     <button
                       key={p.id}
@@ -583,7 +791,7 @@ export function SettingsPage({
                 </div>
 
                 {(settings.customIpProviders ?? []).length > 0 && (
-                  <div className={`divide-y rounded-lg border ${dividerCls} ${isDark ? "bg-[#131316]" : "bg-white"}`}>
+                  <div className={`divide-y rounded-lg border ${dividerCls} ${isDark ? "bg-[#15181E]" : "bg-white"}`}>
                     {(settings.customIpProviders ?? []).map((cp) => (
                       <div
                         key={cp.id}
@@ -593,7 +801,13 @@ export function SettingsPage({
                           <div className="flex items-center gap-2">
                             <span className="font-semibold">{cp.name}</span>
                             {settings.preferredIpProvider === cp.id && (
-                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs font-semibold text-emerald-400">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-xs font-semibold ${
+                                  isDark
+                                    ? "bg-[#30CCA4]/14 text-[#73DEC0]"
+                                    : "bg-[#1F9E78]/10 text-[#157558]"
+                                }`}
+                              >
                                 首选
                               </span>
                             )}
@@ -648,7 +862,11 @@ export function SettingsPage({
                                     : settings.preferredIpProvider,
                               })
                             }
-                            className="rounded p-1 text-red-400 hover:bg-red-500/10"
+                            className={`rounded p-1 transition ${
+                              isDark
+                                ? "text-rose-300 hover:bg-rose-400/15"
+                                : "text-rose-600 hover:bg-rose-500/10"
+                            }`}
                             title="删除"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -667,7 +885,7 @@ export function SettingsPage({
                     placeholder="名称（如 CF Worker）"
                     className={`rounded-lg border px-2.5 py-1.5 outline-none ${
                       isDark
-                        ? "border-white/[0.08] bg-[#131316] text-zinc-100"
+                        ? "border-white/[0.08] bg-[#15181E] text-zinc-100"
                         : "border-zinc-200 bg-white text-zinc-900"
                     }`}
                   />
@@ -678,7 +896,7 @@ export function SettingsPage({
                     placeholder="https://example.com/ip.json"
                     className={`rounded-lg border px-2.5 py-1.5 font-mono outline-none ${
                       isDark
-                        ? "border-white/[0.08] bg-[#131316] text-zinc-100"
+                        ? "border-white/[0.08] bg-[#15181E] text-zinc-100"
                         : "border-zinc-200 bg-white text-zinc-900"
                     }`}
                   />
@@ -720,7 +938,7 @@ export function SettingsPage({
                     placeholder="如 7897"
                     className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                       isDark
-                        ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                        ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                         : "border-zinc-200 bg-zinc-50 text-zinc-900"
                     }`}
                   />
@@ -752,19 +970,113 @@ export function SettingsPage({
           </div>
         )}
 
-        {section === "ai" && (
+        {section === "ai" && (() => {
+          const activeProto = settings.byokProtocol ?? "openai_chat";
+          const protocolSpecs: Array<{
+            id: NonNullable<AppSettings["byokProtocol"]>;
+            label: string;
+            defaultUrl: string;
+            defaultModel: string;
+            urlPlaceholder: string;
+          }> = [
+            {
+              id: "openai_chat",
+              label: "OpenAI 兼容",
+              defaultUrl: "https://api.openai.com/v1",
+              defaultModel: "gpt-4o-mini",
+              urlPlaceholder: "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1",
+            },
+            {
+              id: "openai_responses",
+              label: "OpenAI Responses",
+              defaultUrl: "https://api.openai.com/v1",
+              defaultModel: "gpt-5",
+              urlPlaceholder: "https://api.openai.com/v1",
+            },
+            {
+              id: "anthropic",
+              label: "Anthropic 兼容",
+              defaultUrl: "https://api.anthropic.com/v1",
+              defaultModel: "claude-sonnet-4-20250514",
+              urlPlaceholder: "https://api.anthropic.com/v1",
+            },
+            {
+              id: "gemini",
+              label: "Gemini 兼容",
+              defaultUrl: "https://generativelanguage.googleapis.com/v1beta",
+              defaultModel: "gemini-2.5-flash",
+              urlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+            },
+          ];
+          const currentSpec =
+            protocolSpecs.find((p) => p.id === activeProto) ?? protocolSpecs[0];
+          const knownDefaultUrls = new Set(
+            protocolSpecs.map((p) => p.defaultUrl),
+          );
+          const knownDefaultModels = new Set(
+            protocolSpecs.map((p) => p.defaultModel),
+          );
+
+          return (
           <div className="space-y-4">
             <div>
-              <h3 className="text-sm font-semibold">AI 急诊室（可选 BYOK）</h3>
+              <h3 className="text-[15px] font-semibold">诊断模型（BYOK）</h3>
               <p className={`mt-0.5 ${textMuted}`}>
-                API Key 强制通过 keyring 写入 Windows 系统凭据管理器，绝不明文落盘
+                按接口协议配置并测试模型连通性；API Key 仅存入系统凭据管理器，绝不明文落盘
               </p>
             </div>
 
             <div className="space-y-3">
               <div>
+                <div className="mb-1.5 font-semibold">接口协议</div>
+                <div
+                  className={`inline-flex flex-wrap items-center gap-1 rounded-xl p-1 ${
+                    isDark
+                      ? "bg-[#1C2028] ring-1 ring-white/[0.06]"
+                      : "bg-zinc-100 ring-1 ring-zinc-200/80"
+                  }`}
+                >
+                  {protocolSpecs.map((proto) => {
+                    const active = activeProto === proto.id;
+                    return (
+                      <button
+                        key={proto.id}
+                        type="button"
+                        onClick={() => {
+                          const curUrl = settings.byokBaseUrl.trim();
+                          const curModel = settings.byokModel.trim();
+                          const patch: Partial<AppSettings> = {
+                            byokProtocol: proto.id,
+                          };
+                          if (!curUrl || knownDefaultUrls.has(curUrl)) {
+                            patch.byokBaseUrl = proto.defaultUrl;
+                          }
+                          if (!curModel || knownDefaultModels.has(curModel)) {
+                            patch.byokModel = proto.defaultModel;
+                          }
+                          onUpdateSettings(patch);
+                          setByokResult(null);
+                        }}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? isDark
+                              ? "bg-[#2A2A32] text-zinc-50 shadow-sm"
+                              : "bg-white text-zinc-900 shadow-sm"
+                            : isDark
+                              ? "text-zinc-400 hover:text-zinc-200"
+                              : "text-zinc-600 hover:text-zinc-900"
+                        }`}
+                      >
+                        {proto.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
                 <label className="mb-1 block font-semibold">
-                  OpenAI 兼容 Base URL
+                  {currentSpec.label} Base URL
                 </label>
                 <input
                   type="text"
@@ -772,10 +1084,10 @@ export function SettingsPage({
                   onChange={(e) =>
                     onUpdateSettings({ byokBaseUrl: e.target.value })
                   }
-                  placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                  placeholder={currentSpec.urlPlaceholder}
                   className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                     isDark
-                      ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                      ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                       : "border-zinc-200 bg-zinc-50 text-zinc-900"
                   }`}
                 />
@@ -793,7 +1105,7 @@ export function SettingsPage({
                     placeholder="gpt-4o-mini / qwen2.5-coder"
                     className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                       isDark
-                        ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                        ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                         : "border-zinc-200 bg-zinc-50 text-zinc-900"
                     }`}
                   />
@@ -808,7 +1120,7 @@ export function SettingsPage({
                   <label className="mb-1 flex items-center justify-between font-semibold">
                     <span>API Key</span>
                     <span
-                      className={`text-[11px] ${
+                      className={`text-xs ${
                         hasKey ? "text-emerald-400" : textMuted
                       }`}
                     >
@@ -824,7 +1136,7 @@ export function SettingsPage({
                       placeholder={hasKey ? "输入新 Key 以覆盖..." : "sk-..."}
                       className={`min-w-0 flex-1 rounded-lg border px-3 py-1.5 font-mono outline-none ${
                         isDark
-                          ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                          ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                           : "border-zinc-200 bg-zinc-50 text-zinc-900"
                       }`}
                     />
@@ -840,7 +1152,11 @@ export function SettingsPage({
                         type="button"
                         onClick={() => void handleClearKey()}
                         title="从系统凭据库清除已保存的 API Key"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-400/25 px-2.5 py-1.5 font-semibold text-red-400 hover:bg-red-500/10"
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition ${
+                          isDark
+                            ? "border-rose-400/25 text-rose-300 hover:bg-rose-400/12"
+                            : "border-rose-500/30 text-rose-700 hover:bg-rose-500/10"
+                        }`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>清除</span>
@@ -849,7 +1165,7 @@ export function SettingsPage({
                   </div>
                   {byokKeyMsg && (
                     <div
-                      className={`mt-1 text-[11px] ${
+                      className={`mt-1 text-xs ${
                         byokKeyMsg.tone === "ok" ? "text-emerald-400" : "text-red-400"
                       }`}
                     >
@@ -874,35 +1190,48 @@ export function SettingsPage({
                       byokResult.ok ? "text-emerald-400" : "text-amber-400"
                     }`}
                   >
-                    {byokResult.message} ({byokResult.latency_ms} ms)
+                    {byokResult.latency_ms > 0
+                      ? `${byokResult.message} (${byokResult.latency_ms} ms)`
+                      : byokResult.message}
                   </span>
                 )}
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {section === "rules" && (
           <div className="space-y-4">
-            <h3 className="text-sm font-semibold">外置规则与白名单</h3>
+            <h3 className="text-[15px] font-semibold">规则配置</h3>
 
             <div
               className={`flex items-center justify-between gap-3 rounded-lg p-3.5 ${subtleCls}`}
             >
               <div className="min-w-0 flex-1">
-                <div className={textMuted}>本地数据与规则覆盖目录</div>
+                <div className={textMuted}>外置规则覆盖目录</div>
                 <div className="mt-1 select-text truncate font-mono">
-                  {maskPath(dataDir, settings.privacyMask)}
+                  {maskPath(
+                    dataDir
+                      ? `${dataDir}${dataDir.includes("\\") ? "\\rules" : "/rules"}`
+                      : "",
+                    settings.privacyMask,
+                  )}
                 </div>
               </div>
               {dataDir && (
                 <button
                   type="button"
-                  onClick={() => revealItemInDir(dataDir)}
+                  onClick={() => {
+                    const rulesDir = `${dataDir}${dataDir.includes("\\") ? "\\rules" : "/rules"}`;
+                    void revealItemInDir(rulesDir).catch(() =>
+                      void revealItemInDir(dataDir),
+                    );
+                  }}
                   className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${ghostBtnCls}`}
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
-                  <span>打开目录</span>
+                  <span>打开规则目录</span>
                 </button>
               )}
             </div>
@@ -931,30 +1260,21 @@ export function SettingsPage({
               </div>
             )}
 
-            <div className={`space-y-1.5 border-t pt-4 ${dividerCls}`}>
-              <label className="block font-semibold">
-                共享 Skill 源库目录（留空则使用默认路径）
-              </label>
-              <input
-                type="text"
-                value={settings.sharedSkillsDir ?? ""}
-                onChange={(e) =>
-                  onUpdateSettings({ sharedSkillsDir: e.target.value })
-                }
-                placeholder={`默认: ${maskPath(
-                  defaultSkillsDir || "%LOCALAPPDATA%\\envpulse\\skills",
-                  settings.privacyMask,
-                )}`}
-                className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
-                  isDark
-                    ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
-                    : "border-zinc-200 bg-zinc-50 text-zinc-900"
-                }`}
-              />
-            </div>
-
             <div className={`border-t pt-4 ${dividerCls}`}>
-              <div className="font-semibold">已忽略的病灶规则码</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold">
+                  已忽略的诊断规则（{settings.ignoredRuleCodes.length}）
+                </div>
+                {settings.ignoredRuleCodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ ignoredRuleCodes: [] })}
+                    className={`text-xs ${textMuted} hover:underline`}
+                  >
+                    全部恢复告警
+                  </button>
+                )}
+              </div>
               {settings.ignoredRuleCodes.length === 0 ? (
                 <div className={`mt-1.5 ${textMuted}`}>
                   当前暂无忽略项，所有体检项均会正常告警。
@@ -972,7 +1292,7 @@ export function SettingsPage({
                           ),
                         })
                       }
-                      className={`rounded-md px-2 py-1 font-mono text-[11px] ${subtleCls}`}
+                      className={`rounded-md px-2 py-1 font-mono text-xs ${subtleCls}`}
                       title="点击恢复告警"
                     >
                       {code} ×
@@ -984,9 +1304,9 @@ export function SettingsPage({
           </div>
         )}
 
-        {section === "about" && (
+        {section === "data" && (
           <div className="space-y-4">
-            <h3 className="text-sm font-semibold">数据与关于</h3>
+            <h3 className="text-[15px] font-semibold">数据管理</h3>
 
             <div className={`space-y-2.5 rounded-lg p-3.5 ${subtleCls}`}>
               <div className="flex items-center justify-between gap-3">
@@ -999,7 +1319,7 @@ export function SettingsPage({
                   </div>
                 </div>
                 <span
-                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                     runtimeInfo?.portable_mode
                       ? isDark
                         ? "bg-emerald-400/15 text-emerald-300"
@@ -1014,12 +1334,33 @@ export function SettingsPage({
               </div>
 
               <div
+                className={`flex items-center justify-between gap-3 border-t pt-2.5 ${dividerCls}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">本地数据目录</div>
+                  <div className={`mt-0.5 select-text truncate font-mono ${textMuted}`}>
+                    {maskPath(dataDir, settings.privacyMask)}
+                  </div>
+                </div>
+                {dataDir && (
+                  <button
+                    type="button"
+                    onClick={() => revealItemInDir(dataDir)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold ${ghostBtnCls}`}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>打开目录</span>
+                  </button>
+                )}
+              </div>
+
+              <div
                 className={`flex items-center justify-between border-t pt-2.5 ${dividerCls}`}
               >
                 <div>
-                  <div className="font-semibold">快照滚动保留份数</div>
+                  <div className="font-semibold">配置快照保留上限</div>
                   <div className={`mt-0.5 ${textMuted}`}>
-                    当前固定保留最近 30 份配置快照，超出上限自动清理最旧快照（只读提示）
+                    自动保留最近 {settings.snapshotRetention} 份配置修改快照，超出上限时自动淘汰最旧记录
                   </div>
                 </div>
                 <span className="font-semibold tabular-nums">
@@ -1029,44 +1370,181 @@ export function SettingsPage({
             </div>
 
             <div className={`space-y-2.5 rounded-lg p-3.5 ${subtleCls}`}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold">配置备份</div>
+                  <div className={`mt-0.5 ${textMuted}`}>
+                    导出或恢复偏好配置 JSON（不含 API Key），方便换机或便携模式迁移
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleImportSettingsFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExportSettingsJson}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold ${ghostBtnCls}`}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>导出设置</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => importInputRef.current?.click()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold ${ghostBtnCls}`}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>导入设置</span>
+                  </button>
+                  {confirmReset ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onResetSettings();
+                          setConfirmReset(false);
+                          setBackupMsg({
+                            tone: "ok",
+                            text: "已恢复默认偏好设置（系统凭据库中的 API Key 与本地规则文件不受影响）",
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition ${
+                          isDark
+                            ? "border-rose-400/30 bg-rose-400/14 text-rose-200 hover:bg-rose-400/22"
+                            : "border-rose-500/30 bg-rose-500/10 text-rose-700 hover:bg-rose-500/15"
+                        }`}
+                      >
+                        确认重置
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReset(false)}
+                        className={`rounded-lg px-2 py-1.5 ${ghostBtnCls}`}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(true)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold ${ghostBtnCls}`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>恢复默认</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {backupMsg && (
+                <div
+                  className={`text-xs ${
+                    backupMsg.tone === "ok"
+                      ? "text-emerald-400"
+                      : "text-red-400"
+                  }`}
+                >
+                  {backupMsg.text}
+                </div>
+              )}
+            </div>
+
+            <div className={`space-y-2 rounded-lg p-3.5 ${subtleCls}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="font-semibold">诊断日志与环境信息</div>
+                  <div className="font-semibold">运行日志</div>
                   <div className={`mt-0.5 ${textMuted}`}>
-                    日志默认记录 INFO 及以上级别（最多保留 5 份且自动脱敏），提 Issue 时可一键复制环境信息
+                    默认记录 INFO 及以上级别，保留最近 5 份并自动脱敏
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenLogsDir()}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${ghostBtnCls}`}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>打开日志目录</span>
+                </button>
+              </div>
+              {logActionErr && (
+                <div className="text-red-400">{logActionErr}</div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === "about" && (
+          <div className="space-y-4">
+            <h3 className="text-[15px] font-semibold">关于 EnvPulse</h3>
+
+            <div className={`space-y-2.5 rounded-lg p-4 ${subtleCls}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold">
+                    EnvPulse — Local AI Ecosystem Manager
+                  </div>
+                  <div className={`mt-0.5 ${textSecondary}`}>
+                    AI 环境管家：让本地 AI 开发环境一目了然
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleOpenLogsDir()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${ghostBtnCls}`}
+                    onClick={() =>
+                      onOpenUrl("https://github.com/Hy1an/EnvPulse")
+                    }
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold ${ghostBtnCls}`}
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>打开日志目录</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>GitHub 仓库</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleCopyEnvInfo()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${primaryBtnCls}`}
+                    onClick={() =>
+                      onOpenUrl("https://github.com/Hy1an/EnvPulse/issues")
+                    }
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold ${ghostBtnCls}`}
                   >
-                    {copiedEnvInfo ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{copiedEnvInfo ? "已复制 ✓" : "复制环境信息"}</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>反馈问题</span>
                   </button>
                 </div>
               </div>
+              <div className={`pt-1 tabular-nums ${textMuted}`}>
+                版本 v{runtimeInfo?.version ?? "0.1.0"} · 开源协议 MIT · 本地优先 · 零遥测 · 写前强制快照防覆盖
+              </div>
+            </div>
 
-              {logActionErr && (
-                <div className="text-red-400">{logActionErr}</div>
-              )}
+            <div className={`space-y-2.5 rounded-lg p-3.5 ${subtleCls}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold">运行环境信息</div>
+                  <div className={`mt-0.5 ${textMuted}`}>
+                    提交 Issue 或排查问题时可一键复制脱敏摘要
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyEnvInfo()}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold ${primaryBtnCls}`}
+                >
+                  {copiedEnvInfo ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedEnvInfo ? "已复制 ✓" : "复制环境信息"}</span>
+                </button>
+              </div>
 
               {runtimeInfo && (
                 <div
-                  className={`grid grid-cols-1 gap-1.5 border-t pt-2.5 font-mono text-[11px] sm:grid-cols-2 ${dividerCls} ${textMuted}`}
+                  className={`grid grid-cols-1 gap-1.5 border-t pt-2.5 font-mono text-xs sm:grid-cols-2 ${dividerCls} ${textMuted}`}
                 >
                   <div className="truncate">
                     版本：v{runtimeInfo.version} ·{" "}
@@ -1081,18 +1559,6 @@ export function SettingsPage({
                   </div>
                 </div>
               )}
-            </div>
-
-            <div className={`space-y-1.5 rounded-lg p-4 ${subtleCls}`}>
-              <div className="text-sm font-semibold">
-                EnvPulse — Local AI Ecosystem Manager
-              </div>
-              <div className={textSecondary}>
-                AI 环境管家：让 AI 开发环境，一目了然
-              </div>
-              <div className={`pt-2 tabular-nums ${textMuted}`}>
-                版本 v0.1.0 · 开源协议 MIT · 本地优先 · 零遥测（默认体检仅做无 Key 只读探活，可切换离线） · 写前强制快照与 TOCTOU 防覆盖校验
-              </div>
             </div>
           </div>
         )}

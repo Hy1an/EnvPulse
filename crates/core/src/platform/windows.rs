@@ -11,7 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sysproxy::Sysproxy;
-use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE, LPARAM, NO_ERROR, WPARAM};
+use windows::Win32::NetworkManagement::IpHelper::{
+    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+    IP_ADAPTER_ADDRESSES_LH,
+};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::Networking::WinSock::AF_UNSPEC;
 use windows::Win32::Storage::FileSystem::{
     FileIdBothDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -100,19 +106,43 @@ impl PlatformAdapter for WindowsAdapter {
         let names = self.network_interface_names();
         Ok(names.iter().any(|name| {
             let lower = name.to_ascii_lowercase();
-            // 排除 Windows 内置伪隧道接口，避免宽松关键词误报
+            // 排除 Windows 内置伪隧道与常见非 VPN 虚拟网卡，避免宽松关键词误报
             if lower.contains("teredo")
                 || lower.contains("isatap")
                 || lower.contains("6to4")
                 || lower.contains("loopback")
+                || lower.contains("vmware")
+                || lower.contains("virtualbox")
+                || lower.contains("hyper-v")
+                || lower.contains("bluetooth")
             {
                 return false;
             }
             keywords.iter().any(|kw| {
                 let k = kw.trim().to_ascii_lowercase();
-                !k.is_empty() && lower.contains(&k)
+                if k.is_empty() {
+                    return false;
+                }
+                if k == "meta" {
+                    return lower == "meta" || lower.contains("meta tunnel");
+                }
+                if k == "tun" {
+                    return lower == "tun"
+                        || lower.starts_with("tun ")
+                        || lower.ends_with(" tun")
+                        || lower.contains("tunnel") && !lower.contains("teredo");
+                }
+                lower.contains(&k)
             })
         }))
+    }
+
+    fn network_interface_names(&self) -> Vec<String> {
+        if let Some(names) = list_active_win32_adapter_names() {
+            return names;
+        }
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        networks.keys().cloned().collect()
     }
 
     fn read_static_path(&self) -> Result<Vec<PathEntry>> {
@@ -131,6 +161,10 @@ impl PlatformAdapter for WindowsAdapter {
         }
 
         Ok(entries)
+    }
+
+    fn read_raw_user_path(&self) -> Result<Option<String>> {
+        Ok(read_raw_path_from_reg(HKEY_CURRENT_USER, "Environment"))
     }
 
     fn read_shell_path(&self) -> Result<Vec<String>> {
@@ -699,6 +733,63 @@ fn query_dir_file_id_both(raw_handle: std::os::windows::io::RawHandle, buf: &mut
         )
         .is_ok()
     }
+}
+
+#[allow(unsafe_code)]
+fn list_active_win32_adapter_names() -> Option<Vec<String>> {
+    // 枚举所有处于 Up 状态的 Win32 网卡（包含无 MAC 的 Wintun / Meta Tunnel / sing-box 虚拟网卡，弥补 sysinfo 漏检）
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_len: u32 = 16 * 1024;
+    let mut buf: Vec<u8> = vec![0; buf_len as usize];
+    for _ in 0..4 {
+        // SAFETY: `buf` 长度为 `buf_len` 字节，作为输出缓冲区传给 `GetAdaptersAddresses`；
+        // 返回 `ERROR_BUFFER_OVERFLOW` 时按 Win32 返回的新 `buf_len` 扩容重试。
+        let ret = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC.0 as u32,
+                flags,
+                None,
+                Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+                &mut buf_len,
+            )
+        };
+        if ret == NO_ERROR.0 {
+            let mut names = Vec::new();
+            let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+            while !cur.is_null() {
+                // SAFETY: `cur` 指向 `GetAdaptersAddresses` 在 `buf` 内填充的有效 `IP_ADAPTER_ADDRESSES_LH` 链表节点，
+                // `FriendlyName` 与 `Description` 为系统写入的以 NUL 结尾的 UTF-16 字符串。
+                unsafe {
+                    let adapter = &*cur;
+                    // 必须同时满足 OperStatus == Up 且已分配单播 IP，过滤掉断开/未绑定的残余虚拟网卡
+                    if adapter.OperStatus == IfOperStatusUp
+                        && !adapter.FirstUnicastAddress.is_null()
+                    {
+                        if let Ok(friendly) = adapter.FriendlyName.to_string() {
+                            let trimmed = friendly.trim();
+                            if !trimmed.is_empty() {
+                                names.push(trimmed.to_string());
+                            }
+                        }
+                        if let Ok(desc) = adapter.Description.to_string() {
+                            let trimmed = desc.trim();
+                            if !trimmed.is_empty() {
+                                names.push(trimmed.to_string());
+                            }
+                        }
+                    }
+                    cur = adapter.Next;
+                }
+            }
+            return Some(names);
+        }
+        if ret == ERROR_BUFFER_OVERFLOW.0 {
+            buf.resize(buf_len as usize, 0);
+            continue;
+        }
+        return None;
+    }
+    None
 }
 
 #[allow(unsafe_code)]

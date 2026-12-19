@@ -14,13 +14,23 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-ea580c?style=flat&logo=rust&logoColor=white)](#工程架构)
 [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
 
-[快速上手](#快速上手) · [CLI 探针](#cli-探针) · [工程架构](#工程架构) · [安全策略](SECURITY.md) · [Agent 规则](AGENTS.md) · [更新日志](CHANGELOG.md)
+[界面预览](#界面预览) · [快速上手](#快速上手) · [CLI 探针](#cli-探针) · [工程架构](#工程架构) · [安全策略](SECURITY.md) · [Agent 规则](AGENTS.md) · [更新日志](CHANGELOG.md)
 
 </div>
 
 ---
 
 EnvPulse 是面向多 AI Agent 本地开发工作站的轻量环境诊断与资产治理工具。Windows 桌面端（Tauri v2 + React/TypeScript）与只读无头 CLI（`envpulse`）共享同一套 Rust 核心和声明式 `rules/*.toml`。
+
+## 界面预览
+
+| 体检概览 | 网络诊断与真实出口 |
+| :---: | :---: |
+| <img src="docs/assets/preview-overview.png" alt="EnvPulse 概览" width="100%" /> | <img src="docs/assets/preview-network.png" alt="EnvPulse 网络诊断" width="100%" /> |
+| **MCP / Skills 跨端同步** | **运行依赖就绪诊断** |
+| <img src="docs/assets/preview-mcp-skills.png" alt="EnvPulse MCP / Skills" width="100%" /> | <img src="docs/assets/preview-readiness.png" alt="EnvPulse 运行依赖" width="100%" /> |
+
+> 以上为 Windows **浅色模式**实机截图，已开启内置**隐私脱敏模式**（公网 IP 段与用户路径自动掩码）。
 
 ## 核心能力
 

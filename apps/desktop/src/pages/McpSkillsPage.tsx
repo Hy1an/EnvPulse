@@ -8,7 +8,6 @@ import {
   KeyRound,
   Layers,
   Link2,
-  Sparkles,
 } from "lucide-react";
 import { BrandIcon } from "../components/BrandIcon";
 import { DiffPreviewModal } from "../components/DiffPreviewModal";
@@ -31,7 +30,13 @@ import type {
   SupportLevel,
   VerifyStatus,
 } from "../types";
-import { maskPath } from "../utils";
+import {
+  getSkillReadOnlyReason,
+  isSkillReadOnly,
+  isSkillWritableForLink,
+  maskPath,
+  resolveAgentSkillSlot,
+} from "../utils";
 
 type ViewMode = "library" | "by_agent";
 
@@ -112,6 +117,7 @@ type PendingPlanAction =
       skillName: string;
       targetAgentId?: string;
       sourceDir?: string;
+      targetPath?: string;
     }
   | {
       kind: "unify";
@@ -119,6 +125,7 @@ type PendingPlanAction =
       skillName: string;
       baselineSourceDir: string;
       targetAgentIds: string[];
+      targetPaths: Record<string, string>;
     };
 
 export function McpSkillsPage({
@@ -236,8 +243,16 @@ export function McpSkillsPage({
             "kiro",
             "codebuddy",
             "pi",
+            "omp",
+            "cline_cli",
+            "deepseek_harness",
             "droid",
             "kimi_code",
+            "trae",
+            "trae_cn",
+            "qoder",
+            "qoder_cn",
+            "shared_agents",
           ].includes(t.tool_id),
       )
       .map((t) => ({ id: t.tool_id, name: t.display_name }));
@@ -364,6 +379,61 @@ export function McpSkillsPage({
     );
   }, [allSkills, sharedSkills, q]);
 
+  const skillsByAgent = useMemo(() => {
+    const map = new Map<
+      string,
+      { agentId: string; agentName: string; skills: SkillHealth[] }
+    >();
+    for (const ag of skillCapableAgents) {
+      map.set(ag.id, { agentId: ag.id, agentName: ag.name, skills: [] });
+    }
+    for (const sk of allSkills) {
+      const existing = map.get(sk.agent_id);
+      if (existing) {
+        existing.skills.push(sk);
+      } else {
+        map.set(sk.agent_id, {
+          agentId: sk.agent_id,
+          agentName: sk.agent_name,
+          skills: [sk],
+        });
+      }
+    }
+    return Array.from(map.values())
+      .map((group) => {
+        const sortedSkills = [...group.skills].sort((a, b) =>
+          a.skill_name.localeCompare(b.skill_name),
+        );
+        if (!q) return { ...group, skills: sortedSkills };
+        const agentMatches =
+          group.agentName.toLowerCase().includes(q) ||
+          group.agentId.toLowerCase().includes(q);
+        if (agentMatches) return { ...group, skills: sortedSkills };
+        return {
+          ...group,
+          skills: sortedSkills.filter(
+            (sk) =>
+              sk.skill_name.toLowerCase().includes(q) ||
+              sk.path.toLowerCase().includes(q) ||
+              sk.detail.toLowerCase().includes(q),
+          ),
+        };
+      })
+      .filter((group) =>
+        q
+          ? group.skills.length > 0 ||
+            group.agentName.toLowerCase().includes(q) ||
+            group.agentId.toLowerCase().includes(q)
+          : true,
+      )
+      .sort((a, b) => {
+        if (b.skills.length !== a.skills.length) {
+          return b.skills.length - a.skills.length;
+        }
+        return a.agentName.localeCompare(b.agentName);
+      });
+  }, [skillCapableAgents, allSkills, q]);
+
   const handleScanCustomDir = async () => {
     if (!customDir.trim()) return;
     try {
@@ -451,6 +521,7 @@ export function McpSkillsPage({
     skillName: string,
     targetAgentId?: string,
     sourceDir?: string,
+    targetPath?: string,
   ) => {
     setActionErr(null);
     setModalErr(null);
@@ -461,6 +532,7 @@ export function McpSkillsPage({
         skillName,
         targetAgentId: targetAgentId ?? null,
         sourceDir: sourceDir ?? null,
+        targetPath: targetPath ?? null,
         sharedDir: sharedSkillsDir?.trim() || null,
       });
       setPendingAction({
@@ -470,6 +542,7 @@ export function McpSkillsPage({
         skillName,
         targetAgentId,
         sourceDir,
+        targetPath,
       });
     } catch (e) {
       setActionErr(String(e));
@@ -481,16 +554,35 @@ export function McpSkillsPage({
     setActionErr(null);
     setModalErr(null);
     setVerifyResult(null);
-    const targetIds = Array.from(
-      new Set(
-        unifyModal.candidates
-          .map((c) => c.agent_id)
-          .filter((id) => id !== "custom_dir" && id !== "shared_agents_skills"),
-      ),
+    const chosenBaseline = unifyModal.candidates.find(
+      (c) => c.path === unifyModal.selectedBaselinePath,
     );
+    if (chosenBaseline && isSkillReadOnly(chosenBaseline)) {
+      setActionErr(
+        `基准目录为只读技能（${getSkillReadOnlyReason(chosenBaseline)}），无法用于统一操作`,
+      );
+      setUnifyModal(null);
+      return;
+    }
+    const writableCandidates = unifyModal.candidates.filter(
+      isSkillWritableForLink,
+    );
+    const targetPaths: Record<string, string> = {};
+    const targetIds: string[] = [];
+    for (const c of writableCandidates) {
+      if (Object.prototype.hasOwnProperty.call(targetPaths, c.agent_id)) {
+        setActionErr(
+          `检测到 ${c.agent_name} 存在多个可写的同名 Skill 目录，请先手动整理避免误覆盖`,
+        );
+        setUnifyModal(null);
+        return;
+      }
+      targetPaths[c.agent_id] = c.path;
+      targetIds.push(c.agent_id);
+    }
     if (targetIds.length === 0) {
       setActionErr(
-        "当前没有可统一的目标 Agent 副本（自定义目录中的 Skill 请直接点击「导入共享库」）",
+        "当前没有可统一的目标 Agent 副本（内置/非默认只读目录不可修改；自定义目录中的 Skill 请直接点击「导入共享库」）",
       );
       setUnifyModal(null);
       return;
@@ -500,6 +592,7 @@ export function McpSkillsPage({
         skillName: unifyModal.skillName,
         baselineSourceDir: unifyModal.selectedBaselinePath,
         targetAgentIds: targetIds,
+        targetPaths,
         sharedDir: sharedSkillsDir?.trim() || null,
       });
       const baseline = unifyModal.selectedBaselinePath;
@@ -511,6 +604,7 @@ export function McpSkillsPage({
         skillName,
         baselineSourceDir: baseline,
         targetAgentIds: targetIds,
+        targetPaths,
       });
     } catch (e) {
       setActionErr(String(e));
@@ -532,19 +626,25 @@ export function McpSkillsPage({
       } else if (pendingAction.kind === "skill") {
         res = await invoke<VerifyStatus>("apply_skill_sync_cmd", {
           planId: pendingAction.plan.plan_id,
-          opKind: pendingAction.opKind,
-          skillName: pendingAction.skillName,
-          targetAgentId: pendingAction.targetAgentId ?? null,
-          sourceDir: pendingAction.sourceDir ?? null,
-          sharedDir: sharedSkillsDir?.trim() || null,
+          req: {
+            op_kind: pendingAction.opKind,
+            skill_name: pendingAction.skillName,
+            target_agent_id: pendingAction.targetAgentId ?? null,
+            source_dir: pendingAction.sourceDir ?? null,
+            target_path: pendingAction.targetPath ?? null,
+            shared_dir: sharedSkillsDir?.trim() || null,
+          },
         });
       } else {
         res = await invoke<VerifyStatus>("apply_unify_skill_cmd", {
           planId: pendingAction.plan.plan_id,
-          skillName: pendingAction.skillName,
-          baselineSourceDir: pendingAction.baselineSourceDir,
-          targetAgentIds: pendingAction.targetAgentIds,
-          sharedDir: sharedSkillsDir?.trim() || null,
+          req: {
+            skill_name: pendingAction.skillName,
+            baseline_source_dir: pendingAction.baselineSourceDir,
+            target_agent_ids: pendingAction.targetAgentIds,
+            target_paths: pendingAction.targetPaths,
+            shared_dir: sharedSkillsDir?.trim() || null,
+          },
         });
       }
       setVerifyResult(res);
@@ -565,7 +665,7 @@ export function McpSkillsPage({
         <div
           className={`inline-flex rounded-lg border p-1 ${
             isDark
-              ? "border-white/[0.07] bg-[#131316]"
+              ? "border-white/[0.07] bg-[#15181E]"
               : "border-zinc-200/70 bg-white"
           }`}
         >
@@ -619,7 +719,7 @@ export function McpSkillsPage({
             {report.mcp_skill_report.config_errors!.map((ce, i) => (
               <div
                 key={i}
-                className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                className="flex flex-wrap items-center justify-between gap-2 text-xs"
               >
                 <span className="truncate">
                   {ce.agent_name}（{maskPath(ce.config_path, privacyMask)}）：{ce.detail}
@@ -640,8 +740,8 @@ export function McpSkillsPage({
       {/* MCP 区域 */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[13px] font-semibold">MCP Server 跨端分发</h3>
-          <span className={`text-[11px] ${textMuted}`}>
+          <h3 className="text-[15px] font-semibold">MCP Server 跨端分发</h3>
+          <span className={`text-xs ${textMuted}`}>
             点击胶囊可一键同步/移除（仅对 Full 支持 Agent 开放写入）
           </span>
         </div>
@@ -668,7 +768,7 @@ export function McpSkillsPage({
               return (
                 <div
                   key={entry.server_name}
-                  className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 text-xs"
+                  className="flex flex-col gap-3 px-4 py-3.5 text-xs lg:flex-row lg:items-center lg:justify-between"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -683,7 +783,7 @@ export function McpSkillsPage({
                         )}
                       >
                         <span
-                          className={`shrink-0 cursor-help rounded px-2 py-0.5 text-xs font-semibold ${st.cls}`}
+                          className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${st.cls}`}
                         >
                           {st.label}
                         </span>
@@ -696,23 +796,43 @@ export function McpSkillsPage({
                           <button
                             type="button"
                             onClick={() => handleOpenPatchEnv(missingEnvMatch)}
-                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
                           >
-                            <KeyRound className="h-3.5 w-3.5" />
+                            <KeyRound className="h-3.5 w-3.5 shrink-0" />
                             <span>补全环境变量</span>
+                          </button>
+                        </AppTooltip>
+                      )}
+                      {entry.worstStatus !== "Healthy" && (
+                        <AppTooltip
+                          isDark={isDark}
+                          content={`打开配置文件所在位置：${maskPath(entry.sample.config_path, privacyMask)}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void revealItemInDir(entry.sample.config_path).catch(
+                                (e) => setActionErr(`打开配置失败：${String(e)}`),
+                              )
+                            }
+                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                            <span>打开配置</span>
                           </button>
                         </AppTooltip>
                       )}
                     </div>
                     <div
                       className={`select-text truncate font-mono text-xs ${textMuted}`}
+                      title={maskPath(entry.command_or_url || "-", privacyMask)}
                     >
                       {maskPath(entry.command_or_url || "-", privacyMask)}
                     </div>
                   </div>
 
                   {/* 右侧：可点击的 Agent 品牌图标胶囊 */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 lg:max-w-[55%] lg:justify-end">
                     {installedAgents.map((ag) => {
                       const match = entry.byAgent.get(ag.id);
                       const isHealthy = match?.status === "Healthy";
@@ -747,7 +867,7 @@ export function McpSkillsPage({
                             } ${
                               match
                                 ? isDark
-                                  ? "border-white/[0.12] bg-[#1A1A1F] text-zinc-200 hover:border-white/[0.25]"
+                                  ? "border-white/[0.12] bg-[#1C2028] text-zinc-200 hover:border-white/[0.25]"
                                   : "border-zinc-300/80 bg-white text-zinc-800 hover:border-zinc-500"
                                 : isDark
                                   ? "border-white/[0.04] bg-white/[0.02] text-zinc-500 opacity-55 hover:opacity-90"
@@ -755,7 +875,7 @@ export function McpSkillsPage({
                             }`}
                           >
                             <BrandIcon id={ag.id} name={ag.name} size={16} />
-                            <span className="text-[11px] font-semibold">
+                            <span className="text-xs font-semibold">
                               {ag.name}
                             </span>
                             <span
@@ -806,6 +926,25 @@ export function McpSkillsPage({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {m.status !== "Healthy" && (
+                      <AppTooltip
+                        isDark={isDark}
+                        content={`打开配置文件所在位置：${maskPath(m.config_path, privacyMask)}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void revealItemInDir(m.config_path).catch((e) =>
+                              setActionErr(`打开配置失败：${String(e)}`),
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          <span>打开配置</span>
+                        </button>
+                      </AppTooltip>
+                    )}
                     {m.status === "MissingEnv" && (
                       <AppTooltip
                         isDark={isDark}
@@ -847,7 +986,7 @@ export function McpSkillsPage({
       {/* Skills 共享资产库与分发 */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-[13px] font-semibold">
+          <h3 className="text-[15px] font-semibold">
             Skills 共享资产库与零拷贝分发
           </h3>
           <div className="flex flex-wrap items-center gap-2">
@@ -866,7 +1005,7 @@ export function McpSkillsPage({
               placeholder="输入自定义 Skills 目录..."
               className={`w-56 rounded-lg border px-2.5 py-1 text-xs outline-none ${
                 isDark
-                  ? "border-white/[0.07] bg-[#131316] text-zinc-100 placeholder:text-zinc-500"
+                  ? "border-white/[0.07] bg-[#15181E] text-zinc-100 placeholder:text-zinc-500"
                   : "border-zinc-200/70 bg-white text-zinc-900 placeholder:text-zinc-400"
               }`}
             />
@@ -881,16 +1020,19 @@ export function McpSkillsPage({
           </div>
         </div>
 
-        {groupedSkills.length === 0 ? (
+        {viewMode === "library" ? (
+          groupedSkills.length === 0 ? (
           <div
             className={`${cardCls} flex flex-col items-center justify-center gap-2.5 p-7 text-center`}
           >
             <EmptySkillsIllustration isDark={isDark} />
             <div>
-              <div className="text-[13px] font-semibold">
-                {customScanned
-                  ? "指定目录下未发现规范的 Skill（需含 SKILL.md）"
-                  : "当前 Agent 目录与共享源库暂未发现 Skill"}
+              <div className="text-sm font-semibold">
+                {q
+                  ? `未找到匹配 “${searchQuery}” 的 Skill`
+                  : customScanned
+                    ? "指定目录下未发现规范的 Skill（需含 SKILL.md）"
+                    : "当前 Agent 目录与共享源库暂未发现 Skill"}
               </div>
               <div className={`mt-1 text-xs ${textMuted}`}>
                 可将 Skill 目录放入共享库或通过上方「扫描自定义目录」导入
@@ -903,19 +1045,31 @@ export function McpSkillsPage({
               const inShared = sharedSkillNames.has(skillName);
               const sharedEntry = sharedSkills.find((s) => s.name === skillName);
               const hasDrift = instances.some((s) => s.version_drifted);
-              const standaloneCount = instances.filter((s) => !s.is_link).length;
+              const writableInstances = instances.filter(isSkillWritableForLink);
+              const writableStandaloneCount = writableInstances.filter(
+                (s) => !s.is_link,
+              ).length;
+              const writableShaSet = new Set(
+                writableInstances
+                  .map((s) => s.content_sha256)
+                  .filter((sha): sha is string => Boolean(sha)),
+              );
               const sampleSha =
                 sharedEntry?.content_sha256 ??
                 instances.find((s) => s.content_sha256)?.content_sha256 ??
                 null;
-              const firstCandidate = instances[0];
+              const promoteCandidate =
+                instances.find((s) => !isSkillReadOnly(s)) ?? null;
+              const canUnify =
+                writableInstances.length > 0 &&
+                (writableShaSet.size > 1 || writableStandaloneCount > 1);
 
               return (
                 <div
                   key={skillName}
-                  className="flex flex-wrap items-center justify-between gap-4 py-3 text-xs"
+                  className="flex flex-col gap-3 py-3 text-xs lg:flex-row lg:items-center lg:justify-between"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[13px] font-semibold">
                         {skillName}
@@ -926,7 +1080,7 @@ export function McpSkillsPage({
                           content="已纳管至共享 Skills 资产库，可通过符号链接 / NTFS 联接同步分发至各 Agent，修改一处全端生效。"
                         >
                           <span
-                            className={`cursor-help rounded px-2 py-0.5 text-xs font-semibold ${
+                            className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${
                               isDark
                                 ? "bg-emerald-400/15 text-emerald-300"
                                 : "bg-emerald-100 text-emerald-800"
@@ -942,7 +1096,7 @@ export function McpSkillsPage({
                           content="基于目录内全部文件规范化计算的内容 SHA-256 摘要，用于精准比对各 Agent 下副本是否一致。"
                         >
                           <span
-                            className={`cursor-help rounded px-2 py-0.5 font-mono text-xs ${subtleCls} ${textSecondary}`}
+                            className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 font-mono text-xs ${subtleCls} ${textSecondary}`}
                           >
                             #{sampleSha.slice(0, 8)}
                           </span>
@@ -954,7 +1108,7 @@ export function McpSkillsPage({
                           content="检测到部分 Agent 目录下的同名 Skill 内容哈希不一致（版本分叉），可点击右侧「统一为共享链接」一键对齐。"
                         >
                           <span
-                            className={`cursor-help rounded px-2 py-0.5 text-xs font-semibold ${
+                            className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${
                               isDark
                                 ? "bg-amber-400/15 text-amber-300"
                                 : "bg-amber-100 text-amber-800"
@@ -964,7 +1118,7 @@ export function McpSkillsPage({
                           </span>
                         </AppTooltip>
                       )}
-                      {!inShared && firstCandidate && (
+                      {!inShared && promoteCandidate && (
                         <button
                           type="button"
                           onClick={() =>
@@ -972,109 +1126,145 @@ export function McpSkillsPage({
                               "promote",
                               skillName,
                               undefined,
-                              firstCandidate.path,
+                              promoteCandidate.path,
                             )
                           }
-                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${ghostBtnCls}`}
+                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
                         >
-                          <ArrowUpRight className="h-3 w-3" />
+                          <ArrowUpRight className="h-3 w-3 shrink-0" />
                           <span>导入共享库</span>
                         </button>
                       )}
-                      {(hasDrift || standaloneCount > 1) &&
-                        instances.length > 0 && (
+                      {canUnify && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              const baselinePool = instances.filter(
+                                (s) => !isSkillReadOnly(s),
+                              );
                               setUnifyModal({
                                 skillName,
-                                candidates: instances,
+                                candidates: baselinePool,
                                 selectedBaselinePath:
-                                  sharedEntry?.path ?? instances[0].path,
-                              })
-                            }
-                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${primaryBtnCls}`}
+                                  sharedEntry?.path ?? baselinePool[0].path,
+                              });
+                            }}
+                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${primaryBtnCls}`}
                           >
-                            <Sparkles className="h-3 w-3" />
+                            <Link2 className="h-3 w-3 shrink-0" />
                             <span>统一为共享链接</span>
                           </button>
                         )}
                     </div>
 
-                    <div className={`flex flex-wrap gap-2 text-[11px] ${textMuted}`}>
-                      {instances.map((sk, idx) => (
-                        <span key={idx} className="inline-flex items-center gap-1">
-                          <span>{sk.agent_name}</span>
+                    <div className={`flex flex-wrap gap-2 text-xs ${textMuted}`}>
+                      {instances.map((sk, idx) => {
+                        const ro = isSkillReadOnly(sk);
+                        const roReason = ro ? getSkillReadOnlyReason(sk) : "";
+                        return (
                           <span
-                            className={`rounded px-1 ${
-                              sk.broken_link
-                                ? isDark
-                                  ? "bg-red-400/15 text-red-300"
-                                  : "bg-red-50 text-red-700"
-                                : sk.is_link
-                                  ? isDark
-                                    ? "bg-sky-400/15 text-sky-300"
-                                    : "bg-sky-50 text-sky-700"
-                                  : subtleCls
-                            }`}
+                            key={idx}
+                            className="inline-flex items-center gap-1 whitespace-nowrap"
                           >
-                            {sk.broken_link ? (
-                              "断链"
-                            ) : sk.is_link ? (
-                              <>
-                                <GlossaryTerm term="Junction" isDark={isDark} />/Symlink
-                              </>
-                            ) : (
-                              "独立副本"
+                            <span>{sk.agent_name}</span>
+                            <span
+                              className={`whitespace-nowrap rounded px-1 ${
+                                sk.broken_link
+                                  ? isDark
+                                    ? "bg-red-400/15 text-red-300"
+                                    : "bg-red-50 text-red-700"
+                                  : sk.is_link
+                                    ? isDark
+                                      ? "bg-sky-400/15 text-sky-300"
+                                      : "bg-sky-50 text-sky-700"
+                                    : subtleCls
+                              }`}
+                            >
+                              {sk.broken_link ? (
+                                "断链"
+                              ) : sk.is_link ? (
+                                <>
+                                  <GlossaryTerm term="Junction" isDark={isDark} />/Symlink
+                                </>
+                              ) : (
+                                "独立副本"
+                              )}
+                            </span>
+                            {ro && (
+                              <AppTooltip isDark={isDark} content={`${roReason}\n${maskPath(sk.path, privacyMask)}`}>
+                                <span
+                                  className={`cursor-help whitespace-nowrap rounded px-1 ${
+                                    isDark
+                                      ? "bg-white/[0.06] text-zinc-400"
+                                      : "bg-zinc-200/80 text-zinc-600"
+                                  }`}
+                                >
+                                  只读
+                                </span>
+                              </AppTooltip>
                             )}
                           </span>
-                        </span>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
 
                   {/* 右侧：Agent 链接状态胶囊（点击建链/拆链/修复断链） */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 lg:max-w-[55%] lg:justify-end">
                     {skillCapableAgents.map((ag) => {
-                      const inst = instances.find((s) => s.agent_id === ag.id);
+                      const slot = resolveAgentSkillSlot(instances, ag.id);
+                      const inst = slot.instance;
+                      const isInstReadOnly = Boolean(
+                        inst && !isSkillWritableForLink(inst),
+                      );
                       const isBrokenLink = Boolean(inst?.is_link && inst.broken_link);
                       const isLinked = Boolean(inst?.is_link && !inst.broken_link);
                       const isStandalone = Boolean(inst && !inst.is_link);
                       const canClick =
-                        isLinked ||
-                        isBrokenLink ||
-                        (inShared && !inst) ||
-                        (inShared && isStandalone);
+                        !slot.hasAmbiguousWritable &&
+                        !isInstReadOnly &&
+                        (isLinked ||
+                          isBrokenLink ||
+                          (inShared && !inst) ||
+                          (inShared && isStandalone));
 
                       const dotCls = isBrokenLink
                         ? "bg-red-400"
-                        : isLinked
-                          ? "bg-sky-400"
-                          : isStandalone
-                            ? "bg-emerald-400"
-                            : isDark
-                              ? "bg-zinc-600"
-                              : "bg-zinc-300";
+                        : isInstReadOnly
+                          ? isDark
+                            ? "bg-zinc-500"
+                            : "bg-zinc-400"
+                          : isLinked
+                            ? "bg-sky-400"
+                            : isStandalone
+                              ? "bg-emerald-400"
+                              : isDark
+                                ? "bg-zinc-600"
+                                : "bg-zinc-300";
 
-                      const tip = isBrokenLink
-                        ? `${ag.name} · 链接已断裂（目标缺失）${
-                            inShared
-                              ? "\n点击重新链接至共享源库（或先拆链清理）"
-                              : "\n点击安全移除失效断链"
-                          }`
-                        : isLinked
-                          ? `${ag.name} · 已通过链接复用\n点击安全解除链接（共享源库不受影响）`
-                          : isStandalone
-                            ? `${ag.name} · 独立副本${
+                      const tip = slot.hasAmbiguousWritable
+                        ? `${ag.name} · 检测到多个可写同名目录\n请切换至「按 Agent 视图」核对目标路径`
+                        : isInstReadOnly && inst
+                          ? `${ag.name} · ${getSkillReadOnlyReason(inst)}\n路径：${maskPath(inst.path, privacyMask)}\n（不会修改默认 skills 目录）`
+                          : isBrokenLink
+                            ? `${ag.name} · 链接已断裂（目标缺失）${
                                 inShared
-                                  ? "\n点击备份旧副本并切换为共享链接"
-                                  : "\n请先点击左侧「导入共享库」"
+                                  ? "\n点击重新链接至共享源库（或先拆链清理）"
+                                  : "\n点击安全移除失效断链"
                               }`
-                            : `${ag.name} · 未安装此 Skill${
-                                inShared
-                                  ? "\n点击通过链接零拷贝接入"
-                                  : "\n请先导入共享库"
-                              }`;
+                            : isLinked
+                              ? `${ag.name} · 已通过链接复用\n点击安全解除链接（共享源库不受影响）`
+                              : isStandalone
+                                ? `${ag.name} · 独立副本${
+                                    inShared
+                                      ? "\n点击备份旧副本并切换为共享链接"
+                                      : "\n请先点击左侧「导入共享库」"
+                                  }`
+                                : `${ag.name} · 未安装此 Skill${
+                                    inShared
+                                      ? "\n点击通过链接零拷贝接入"
+                                      : "\n请先导入共享库"
+                                  }`;
 
                       return (
                         <AppTooltip key={ag.id} isDark={isDark} content={tip}>
@@ -1082,32 +1272,39 @@ export function McpSkillsPage({
                             type="button"
                             disabled={!canClick}
                             onClick={() => {
+                              if (!canClick) return;
                               if (isBrokenLink) {
                                 void handleSkillAction(
                                   inShared ? "link" : "unlink",
                                   skillName,
                                   ag.id,
+                                  undefined,
+                                  inst?.path,
                                 );
                               } else if (isLinked) {
                                 void handleSkillAction(
                                   "unlink",
                                   skillName,
                                   ag.id,
+                                  undefined,
+                                  inst?.path,
                                 );
                               } else if (inShared) {
                                 void handleSkillAction(
                                   "link",
                                   skillName,
                                   ag.id,
+                                  undefined,
+                                  inst?.path,
                                 );
                               }
                             }}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition ${
+                            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
                               canClick ? "cursor-pointer" : "cursor-not-allowed"
                             } ${
                               inst
                                 ? isDark
-                                  ? "border-white/[0.12] bg-[#1A1A1F] text-zinc-200 hover:border-white/[0.25]"
+                                  ? "border-white/[0.12] bg-[#1C2028] text-zinc-200 hover:border-white/[0.25]"
                                   : "border-zinc-300/80 bg-white text-zinc-800 hover:border-zinc-500"
                                 : isDark
                                   ? "border-white/[0.04] bg-white/[0.02] text-zinc-500 opacity-55 hover:opacity-90"
@@ -1115,7 +1312,7 @@ export function McpSkillsPage({
                             }`}
                           >
                             <BrandIcon id={ag.id} name={ag.name} size={16} />
-                            <span className="text-[11px] font-semibold">
+                            <span className="text-xs font-semibold">
                               {ag.name}
                             </span>
                             {isLinked && (
@@ -1133,7 +1330,273 @@ export function McpSkillsPage({
               );
             })}
           </div>
-        )}
+        )
+        ) : (() => {
+          const withSkills = skillsByAgent.filter((g) => g.skills.length > 0);
+          const emptyAgents = skillsByAgent.filter((g) => g.skills.length === 0);
+          if (skillsByAgent.length === 0 || (q && withSkills.length === 0 && emptyAgents.length === 0)) {
+            return (
+              <div className={`${cardCls} p-6 text-center text-xs ${textMuted}`}>
+                {q ? `未找到匹配 “${searchQuery}” 的 Agent 或 Skill。` : "当前 Agent 目录与共享源库暂未发现 Skill。"}
+              </div>
+            );
+          }
+          return (
+            <div className="space-y-3">
+              {withSkills.map((group) => {
+                const driftCount = group.skills.filter((s) => s.version_drifted).length;
+                const linkedCount = group.skills.filter((s) => s.is_link && !s.broken_link).length;
+                return (
+                  <div key={group.agentId} className={`${cardCls} overflow-hidden`}>
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs ${dividerCls}`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${iconBoxCls(isDark)}`}
+                        >
+                          <BrandIcon
+                            id={group.agentId}
+                            name={group.agentName}
+                            size={17}
+                          />
+                        </div>
+                        <span className="text-[13.5px] font-semibold">
+                          {group.agentName}
+                        </span>
+                        <span
+                          className={`rounded px-2 py-0.5 text-xs font-semibold tabular-nums ${subtleCls} ${textSecondary}`}
+                        >
+                          {group.skills.length} 个 Skill
+                        </span>
+                        {linkedCount > 0 && (
+                          <span
+                            className={`rounded px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                              isDark
+                                ? "bg-sky-400/15 text-sky-300"
+                                : "bg-sky-50 text-sky-700"
+                            }`}
+                          >
+                            已链 {linkedCount}
+                          </span>
+                        )}
+                        {driftCount > 0 && (
+                          <span
+                            className={`rounded px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                              isDark
+                                ? "bg-amber-400/15 text-amber-300"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            漂移 {driftCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className={`divide-y ${dividerCls} px-4`}>
+                      {group.skills.map((sk, idx) => {
+                        const inShared = sharedSkillNames.has(sk.skill_name);
+                        const isReadOnly = isSkillReadOnly(sk);
+                        const readOnlyReason = isReadOnly
+                          ? getSkillReadOnlyReason(sk)
+                          : "";
+                        const canLinkAgent = isSkillWritableForLink(sk);
+                        return (
+                          <div
+                            key={`${sk.skill_name}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[13px] font-semibold">
+                                  {sk.skill_name}
+                                </span>
+                                {isReadOnly && (
+                                  <AppTooltip isDark={isDark} content={readOnlyReason}>
+                                    <span
+                                      className={`shrink-0 cursor-help whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-semibold ${
+                                        isDark
+                                          ? "bg-white/[0.06] text-zinc-400"
+                                          : "bg-zinc-200/80 text-zinc-600"
+                                      }`}
+                                    >
+                                      只读
+                                    </span>
+                                  </AppTooltip>
+                                )}
+                                <span
+                                  className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-semibold ${
+                                    sk.broken_link
+                                      ? isDark
+                                        ? "bg-red-400/15 text-red-300"
+                                        : "bg-red-50 text-red-700"
+                                      : sk.is_link
+                                        ? isDark
+                                          ? "bg-sky-400/15 text-sky-300"
+                                          : "bg-sky-50 text-sky-700"
+                                        : `${subtleCls} ${textSecondary}`
+                                  }`}
+                                >
+                                  {sk.broken_link
+                                    ? "断链"
+                                    : sk.is_link
+                                      ? "Junction/Symlink"
+                                      : "独立副本"}
+                                </span>
+                                {inShared && (
+                                  <span
+                                    className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-semibold ${
+                                      isDark
+                                        ? "bg-emerald-400/15 text-emerald-300"
+                                        : "bg-emerald-100 text-emerald-800"
+                                    }`}
+                                  >
+                                    已入共享库
+                                  </span>
+                                )}
+                                {sk.content_sha256 && (
+                                  <span
+                                    className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-xs ${subtleCls} ${textSecondary}`}
+                                  >
+                                    #{sk.content_sha256.slice(0, 8)}
+                                  </span>
+                                )}
+                                {sk.version_drifted && (
+                                  <span
+                                    className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-semibold ${
+                                      isDark
+                                        ? "bg-amber-400/15 text-amber-300"
+                                        : "bg-amber-100 text-amber-800"
+                                    }`}
+                                  >
+                                    版本漂移
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={`select-text truncate font-mono text-xs ${textMuted}`}
+                                title={maskPath(sk.path, privacyMask)}
+                              >
+                                {maskPath(sk.path, privacyMask)}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {!isReadOnly && !inShared && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSkillAction(
+                                      "promote",
+                                      sk.skill_name,
+                                      undefined,
+                                      sk.path,
+                                    )
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-semibold ${ghostBtnCls}`}
+                                >
+                                  <ArrowUpRight className="h-3 w-3 shrink-0" />
+                                  <span>导入共享库</span>
+                                </button>
+                              )}
+                              {canLinkAgent && sk.broken_link && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSkillAction(
+                                      inShared ? "link" : "unlink",
+                                      sk.skill_name,
+                                      group.agentId,
+                                      undefined,
+                                      sk.path,
+                                    )
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-semibold ${ghostBtnCls}`}
+                                >
+                                  <Link2 className="h-3 w-3 shrink-0" />
+                                  <span>{inShared ? "修复链接" : "清理断链"}</span>
+                                </button>
+                              )}
+                              {canLinkAgent && !sk.broken_link && sk.is_link && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSkillAction(
+                                      "unlink",
+                                      sk.skill_name,
+                                      group.agentId,
+                                      undefined,
+                                      sk.path,
+                                    )
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-semibold ${ghostBtnCls}`}
+                                >
+                                  <span>解除链接</span>
+                                </button>
+                              )}
+                              {canLinkAgent && !sk.is_link && inShared && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSkillAction(
+                                      "link",
+                                      sk.skill_name,
+                                      group.agentId,
+                                      undefined,
+                                      sk.path,
+                                    )
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-semibold ${primaryBtnCls}`}
+                                >
+                                  <Link2 className="h-3 w-3 shrink-0" />
+                                  <span>切换为共享链接</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void revealItemInDir(sk.path).catch((e) =>
+                                    setActionErr(`打开目录失败：${String(e)}`),
+                                  )
+                                }
+                                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs font-semibold ${ghostBtnCls}`}
+                              >
+                                <FolderOpen className="h-3 w-3 shrink-0" />
+                                <span>打开目录</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {emptyAgents.length > 0 && (
+                <div
+                  className={`${cardCls} flex flex-wrap items-center gap-2 px-4 py-3 text-xs ${textMuted}`}
+                >
+                  <span className="font-semibold">暂未安装 Skill 的 Agent：</span>
+                  {emptyAgents.map((g) => (
+                    <span
+                      key={g.agentId}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${
+                        isDark
+                          ? "border-white/[0.06] bg-white/[0.02]"
+                          : "border-zinc-200/70 bg-zinc-50"
+                      }`}
+                    >
+                      <BrandIcon id={g.agentId} name={g.agentName} size={14} />
+                      <span>{g.agentName}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* 补全环境变量弹窗 */}
@@ -1148,7 +1611,7 @@ export function McpSkillsPage({
         {envModal && (
           <div className="space-y-4 p-5 text-xs">
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-[15px] font-semibold">
                 补全 MCP「{envModal.mcp.server_name}」环境变量
               </h3>
               <p className={`mt-1 ${textMuted}`}>
@@ -1166,7 +1629,7 @@ export function McpSkillsPage({
                   }
                   className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                     isDark
-                      ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                      ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                       : "border-zinc-200 bg-zinc-50 text-zinc-900"
                   }`}
                 />
@@ -1182,7 +1645,7 @@ export function McpSkillsPage({
                   placeholder="输入环境变量值..."
                   className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                     isDark
-                      ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                      ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                       : "border-zinc-200 bg-zinc-50 text-zinc-900"
                   }`}
                 />
@@ -1220,7 +1683,7 @@ export function McpSkillsPage({
         {unifyModal && (
           <div className="space-y-4 p-5 text-xs">
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-[15px] font-semibold">
                 统一「{unifyModal.skillName}」为共享链接
               </h3>
               <p className={`mt-1 ${textMuted}`}>
@@ -1234,7 +1697,7 @@ export function McpSkillsPage({
                   className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-2.5 ${
                     unifyModal.selectedBaselinePath === c.path
                       ? isDark
-                        ? "border-zinc-200 bg-[#1A1A1F]"
+                        ? "border-zinc-200 bg-[#1C2028]"
                         : "border-zinc-900 bg-zinc-50"
                       : isDark
                         ? "border-white/[0.07]"
@@ -1255,13 +1718,13 @@ export function McpSkillsPage({
                     />
                     <div className="min-w-0">
                       <div className="font-semibold">{c.agent_name}</div>
-                      <div className={`truncate font-mono text-[11px] ${textMuted}`}>
+                      <div className={`truncate font-mono text-xs ${textMuted}`}>
                         {maskPath(c.path, privacyMask)}
                       </div>
                     </div>
                   </div>
                   {c.content_sha256 && (
-                    <span className={`font-mono text-[11px] ${textMuted}`}>
+                    <span className={`font-mono text-xs ${textMuted}`}>
                       #{c.content_sha256.slice(0, 8)}
                     </span>
                   )}

@@ -17,7 +17,7 @@
         "title": "EnvPulse",
         "width": 1320,
         "height": 840,
-        "minWidth": 1060,
+        "minWidth": 1180,
         "minHeight": 680,
         "center": true,
         "resizable": true,
@@ -39,6 +39,7 @@
     ],
     "windows": {
       "nsis": {
+        "installerIcon": "icons/icon.ico",
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false

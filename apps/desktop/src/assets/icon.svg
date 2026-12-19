@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="6" x2="108" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171E2E"/>
+      <stop offset="100%" stop-color="#0D111A"/>
+    </linearGradient>
+    <linearGradient id="vLoop" x1="60" y1="13" x2="60" y2="107" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2AC49D"/>
+      <stop offset="100%" stop-color="#3E6AD4"/>
+    </linearGradient>
+    <linearGradient id="hLoop" x1="13" y1="60" x2="107" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A76E0"/>
+      <stop offset="100%" stop-color="#24B08E"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="120" height="120" rx="27" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="118.5" height="118.5" rx="26.25" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <g transform="translate(6.6,6.6) scale(0.89)">
+    <rect x="44" y="13" width="32" height="94" rx="16" stroke="url(#vLoop)" stroke-width="9.2"/>
+    <rect x="13" y="44" width="94" height="32" rx="16" stroke="url(#hLoop)" stroke-width="9.2"/>
+    <rect x="40" y="40" width="40" height="40" rx="11" transform="rotate(45 60 60)" fill="#121825" stroke="#121825" stroke-width="14.4"/>
+    <rect x="40" y="40" width="40" height="40" rx="11" transform="rotate(45 60 60)" stroke="#FFFFFF" stroke-width="9.2"/>
+    <path d="M50.5 53.5L57.5 59.5L50.5 65.5" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="60.2" y1="65.2" x2="69" y2="65.2" stroke="#34D4A7" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -10,7 +10,7 @@ use crate::rules::{app_data_dir, expand_path_vars, AgentRule, AgentsRuleSet};
 use anyhow::{Context, Result};
 use jwalk::WalkDir;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,19 +19,41 @@ pub fn default_shared_skills_dir() -> PathBuf {
     app_data_dir().join("skills")
 }
 
-/// 校验 Skill 名称合法性，阻断路径遍历与非法 Windows 文件名
+/// 校验 Skill 名称合法性，阻断路径遍历、内置 .system 目录与非法 Windows 文件名
 pub fn validate_skill_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 128
         || name == "."
         || name == ".."
+        || name.eq_ignore_ascii_case(".system")
         || name.ends_with('.')
         || name.ends_with(' ')
         || name
             .chars()
             .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || (c as u32) < 0x20)
     {
-        anyhow::bail!("非法的 Skill 名称（禁止包含路径分隔符、控制字符或 '..'）: {name}");
+        anyhow::bail!(
+            "非法的 Skill 名称（禁止包含路径分隔符、控制字符、'.system' 或 '..'）: {name}"
+        );
+    }
+    Ok(())
+}
+
+/// 判断路径是否位于只读的 `.system` 内置技能目录下
+pub fn is_builtin_system_skill_path(path: &Path) -> bool {
+    path.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".system")
+    })
+}
+
+fn ensure_writable_skill_path(path: &Path, label: &str) -> Result<()> {
+    if is_builtin_system_skill_path(path) {
+        anyhow::bail!(
+            "安全拦截：{label} 位于只读的内置技能目录（.system），禁止修改或导入: {}",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -163,14 +185,37 @@ pub fn build_skill_sync_op(
     source_dir: Option<&str>,
     rules: &AgentsRuleSet,
 ) -> Result<SkillSyncOp> {
+    build_skill_sync_op_with_target(
+        op_kind,
+        skill_name,
+        target_agent_id,
+        source_dir,
+        None,
+        rules,
+    )
+}
+
+/// 带可选目标路径身份校验的 SkillSyncOp 构建函数：
+/// 当调用方传入 `expected_target_path` 时，强制校验其非 `.system` 内置目录且与该 Agent 的默认 `skills_dir/<skill_name>` 完全等价，
+/// 防止将 `global_skills/demo` 或 `.system/demo` 误按默认 `skills/demo` 执行建链/拆链。
+pub fn build_skill_sync_op_with_target(
+    op_kind: &str,
+    skill_name: &str,
+    target_agent_id: Option<&str>,
+    source_dir: Option<&str>,
+    expected_target_path: Option<&str>,
+    rules: &AgentsRuleSet,
+) -> Result<SkillSyncOp> {
     validate_skill_name(skill_name)?;
     match op_kind {
         "promote" => {
             let src = source_dir
                 .filter(|s| !s.trim().is_empty())
                 .context("缺少 source_dir")?;
+            let expanded_src = expand_path_vars(src);
+            ensure_writable_skill_path(&expanded_src, "源 Skill 目录")?;
             Ok(SkillSyncOp::Promote {
-                source_dir: expand_path_vars(src),
+                source_dir: expanded_src,
                 skill_name: skill_name.to_string(),
             })
         }
@@ -184,6 +229,18 @@ pub fn build_skill_sync_op(
                 .find(|a| a.id == aid)
                 .with_context(|| format!("未找到目标 Agent: {aid}"))?;
             let target_link_path = SkillSyncFixer::resolve_agent_skill_path(ag, skill_name)?;
+            if let Some(raw_expected) = expected_target_path.filter(|s| !s.trim().is_empty()) {
+                let expected = expand_path_vars(raw_expected);
+                ensure_writable_skill_path(&expected, "目标 Skill 路径")?;
+                if !paths_equivalent(&expected, &target_link_path) {
+                    anyhow::bail!(
+                        "目标路径与 {} 默认 skills_dir 不一致（非默认路径仅只读，拒绝误操作）：期望 {}, 默认解析为 {}",
+                        ag.display_name,
+                        expected.display(),
+                        target_link_path.display()
+                    );
+                }
+            }
             if op_kind == "link" {
                 Ok(SkillSyncOp::Link {
                     skill_name: skill_name.to_string(),
@@ -334,6 +391,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                 skill_name,
             } => {
                 validate_skill_name(skill_name)?;
+                ensure_writable_skill_path(source_dir, "源 Skill 目录")?;
                 if !source_dir.is_dir() {
                     anyhow::bail!("源 Skill 目录不存在: {}", source_dir.display());
                 }
@@ -384,6 +442,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                 target_link_path,
             } => {
                 validate_skill_name(skill_name)?;
+                ensure_writable_skill_path(target_link_path, "目标 Skill 路径")?;
                 let source_dir = self.shared_root.join(skill_name);
                 if !source_dir.is_dir() {
                     anyhow::bail!(
@@ -451,6 +510,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                 target_link_path,
             } => {
                 validate_skill_name(skill_name)?;
+                ensure_writable_skill_path(target_link_path, "目标 Skill 路径")?;
                 let meta = fs::symlink_metadata(target_link_path)
                     .with_context(|| format!("目标链接不存在: {}", target_link_path.display()))?;
                 if !meta.file_type().is_symlink() {
@@ -504,6 +564,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                 skill_name,
             } => {
                 validate_skill_name(skill_name)?;
+                ensure_writable_skill_path(source_dir, "源 Skill 目录")?;
                 let dest = self.shared_root.join(skill_name);
                 if paths_equivalent(source_dir, &dest) {
                     anyhow::bail!("源目录已在共享源库中，无需重复导入: {}", dest.display());
@@ -555,6 +616,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                 ..
             } => {
                 validate_skill_name(skill_name)?;
+                ensure_writable_skill_path(target_link_path, "目标 Skill 路径")?;
                 let source_dir = self.shared_root.join(skill_name);
                 let cur_fp = self.compute_target_fingerprint(target_link_path);
                 assert_fingerprints_unchanged(receipt.fingerprints(), &[cur_fp])?;
@@ -627,6 +689,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                 ..
             } => {
                 validate_skill_name(skill_name)?;
+                ensure_writable_skill_path(target_link_path, "目标 Skill 路径")?;
                 let cur_fp = self.compute_target_fingerprint(target_link_path);
                 assert_fingerprints_unchanged(receipt.fingerprints(), &[cur_fp])?;
 
@@ -655,6 +718,35 @@ pub struct UnifySkillPlan {
     pub created_links: Vec<PathBuf>,
 }
 
+/// 校验统一操作中各目标 Agent 的期望路径均与默认 `skills_dir/<skill_name>` 一致且非 `.system`
+pub fn validate_unify_target_paths(
+    skill_name: &str,
+    target_agents: &[&AgentRule],
+    expected_target_paths: Option<&BTreeMap<String, String>>,
+) -> Result<()> {
+    validate_skill_name(skill_name)?;
+    let Some(expected_map) = expected_target_paths else {
+        return Ok(());
+    };
+    for ag in target_agents {
+        let resolved = SkillSyncFixer::resolve_agent_skill_path(ag, skill_name)?;
+        ensure_writable_skill_path(&resolved, "目标 Skill 路径")?;
+        if let Some(raw_exp) = expected_map.get(&ag.id) {
+            let exp_path = expand_path_vars(raw_exp);
+            ensure_writable_skill_path(&exp_path, "目标 Skill 路径")?;
+            if !paths_equivalent(&exp_path, &resolved) {
+                anyhow::bail!(
+                    "统一目标路径与 {} 默认 skills_dir 不一致（非默认路径仅只读，拒绝误操作）：期望 {}, 默认解析为 {}",
+                    ag.display_name,
+                    exp_path.display(),
+                    resolved.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 批量统一多端 Skill 为共享链接（先预演全部备份与建链清单，再原子快照+执行）
 pub fn unify_skill_plan(
     platform: &dyn PlatformAdapter,
@@ -664,6 +756,7 @@ pub fn unify_skill_plan(
     target_agents: &[&AgentRule],
 ) -> Result<UnifySkillPlan> {
     validate_skill_name(skill_name)?;
+    ensure_writable_skill_path(baseline_source_dir, "基准 Skill 目录")?;
     if !baseline_source_dir.is_dir() {
         anyhow::bail!("基准 Skill 目录不存在: {}", baseline_source_dir.display());
     }
@@ -798,6 +891,7 @@ pub fn unify_skill_apply(
     receipt: &SnapshotReceipt,
 ) -> Result<VerifyStatus> {
     validate_skill_name(skill_name)?;
+    ensure_writable_skill_path(baseline_source_dir, "基准 Skill 目录")?;
     if !baseline_source_dir.is_dir() {
         anyhow::bail!("基准 Skill 目录不存在: {}", baseline_source_dir.display());
     }

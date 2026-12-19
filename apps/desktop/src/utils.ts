@@ -1,4 +1,12 @@
-import type { Finding, IssueTier } from "./types";
+import type {
+  DnsLeakStatus,
+  EndpointStatus,
+  Finding,
+  IssueTier,
+  SkillHealth,
+  WebRtcGatherOutcome,
+  WebRtcLeakStatus,
+} from "./types";
 
 const ACTION_REQUIRED_RULE_CODES = new Set([
   "READINESS_RUNTIME_MISSING",
@@ -72,8 +80,9 @@ export function getFindingImpact(f: Finding): string {
     case "PLUGIN_HEALTH_ISSUES":
       return "受影响的插件在运行时会被静默跳过或功能失效；建议前往「插件管理」检查入口路径并修复。";
     case "PATH_BROKEN_OR_DUPLICATE":
+      return "通常不影响当前运行，仅存在失效目录或冗余条目；可前往「环境变量」一键预览并清理用户级 PATH。";
     case "PATH_COMMAND_SHADOWING":
-      return "通常不影响当前运行，仅存在失效目录、冗余条目或版本优先级风险；可前往「环境变量」一键精简或核对顺序。";
+      return "通常不影响当前运行，仅存在同名命令多版本优先级覆盖；可前往「环境变量」核对生效顺序或停用商店执行别名。";
     case "CACHE_SAFE_RECLAIMABLE":
       return "不影响任何功能、模型权重或历史会话，仅占用磁盘空间；可前往「缓存清理」按需安全移入回收站。";
     case "SKILL_HEALTH_OR_DRIFT":
@@ -144,7 +153,7 @@ export function maskPublicIp(ip: string, privacyMode: boolean): string {
     return `${a}.${b}.***.***`;
   });
   return v4.replace(
-    /(?<![A-Za-z0-9:*])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![A-Za-z0-9:*])/g,
+    /(?<![A-Za-z0-9:*])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|:(?::[0-9a-fA-F]{1,4}){1,7})(?![A-Za-z0-9:*])/g,
     (full) => {
       if (!full.includes(":")) return full;
       if (!full.includes("::") && full.endsWith(":")) return full;
@@ -160,6 +169,534 @@ export function maskPublicIp(ip: string, privacyMode: boolean): string {
       return full;
     },
   );
+}
+
+function firstProxyEntry(raw?: string | null): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  // Windows WinINET 可能返回 "http=127.0.0.1:7890;https=127.0.0.1:7890"
+  if (trimmed.includes("=") && trimmed.includes(";")) {
+    const parts = trimmed
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const httpsEntry = parts.find((p) => p.toLowerCase().startsWith("https="));
+    const httpEntry = parts.find((p) => p.toLowerCase().startsWith("http="));
+    const chosen = httpsEntry ?? httpEntry ?? parts[0];
+    return chosen.includes("=") ? chosen.slice(chosen.indexOf("=") + 1).trim() : chosen;
+  }
+  if (trimmed.includes("=") && !trimmed.includes("://")) {
+    return trimmed.slice(trimmed.indexOf("=") + 1).trim();
+  }
+  return trimmed;
+}
+
+function extractProxyHostAndPort(raw?: string | null): {
+  host: string | null;
+  port: number | null;
+} {
+  const entry = firstProxyEntry(raw);
+  if (!entry) return { host: null, port: null };
+  const afterScheme = entry.includes("://")
+    ? entry.slice(entry.indexOf("://") + 3)
+    : entry;
+  const authority = afterScheme.split(/[/?#]/)[0] ?? "";
+  const hostPort = authority.includes("@")
+    ? authority.slice(authority.lastIndexOf("@") + 1)
+    : authority;
+  if (!hostPort) return { host: null, port: null };
+
+  if (hostPort.startsWith("[")) {
+    const closeIdx = hostPort.indexOf("]");
+    if (closeIdx < 0) return { host: null, port: null };
+    const host = hostPort.slice(1, closeIdx).toLowerCase();
+    const rest = hostPort.slice(closeIdx + 1);
+    const portMatch = rest.match(/^:(\d{1,5})$/);
+    const port = portMatch ? Number.parseInt(portMatch[1], 10) : null;
+    return {
+      host,
+      port:
+        port !== null && Number.isInteger(port) && port > 0 && port <= 65535
+          ? port
+          : null,
+    };
+  }
+
+  const colonIdx = hostPort.lastIndexOf(":");
+  if (colonIdx > 0 && hostPort.indexOf(":") === colonIdx) {
+    const host = hostPort.slice(0, colonIdx).toLowerCase();
+    const portStr = hostPort.slice(colonIdx + 1);
+    const port = /^\d{1,5}$/.test(portStr) ? Number.parseInt(portStr, 10) : null;
+    return {
+      host,
+      port:
+        port !== null && Number.isInteger(port) && port > 0 && port <= 65535
+          ? port
+          : null,
+    };
+  }
+
+  return { host: hostPort.toLowerCase(), port: null };
+}
+
+export function extractProxyPort(raw?: string | null): number | null {
+  return extractProxyHostAndPort(raw).port;
+}
+
+export function isLoopbackProxyAddress(raw?: string | null): boolean {
+  const { host } = extractProxyHostAndPort(raw);
+  if (!host) return false;
+  return (
+    host === "localhost" ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+      host,
+    )
+  );
+}
+
+/**
+ * `probe_local_ports` 仅探测 `127.0.0.1:<port>`，不得据此确认 `127.0.0.2` / `[::1]` / `0.0.0.0` 等地址的端口状态。
+ */
+export function isProbedLoopback127001(raw?: string | null): boolean {
+  const { host } = extractProxyHostAndPort(raw);
+  return host === "127.0.0.1";
+}
+
+export type SystemProxyPortStatus = "disabled" | "confirmed" | "dead" | "unknown";
+
+export interface ResolvedSystemProxyPort {
+  alive: boolean;
+  status: SystemProxyPortStatus;
+  port: number | null;
+}
+
+/**
+ * 判断系统代理实际指向的本地端口是否正在监听（区分已确认 / 失效 / 未知，绝不误用无关端口或无验证标存活）
+ */
+export function resolveActiveSystemProxyPort(lc: {
+  system_proxy_enabled: boolean;
+  system_proxy_server: string | null;
+  active_local_ports: number[];
+}): ResolvedSystemProxyPort {
+  if (!lc.system_proxy_enabled) {
+    return {
+      alive: false,
+      status: "disabled",
+      port: lc.active_local_ports[0] ?? null,
+    };
+  }
+  const srv = lc.system_proxy_server?.trim() || "";
+  if (!srv) {
+    return { alive: false, status: "unknown", port: null };
+  }
+  if (isProbedLoopback127001(srv)) {
+    const cfgPort = extractProxyPort(srv);
+    if (cfgPort === null) {
+      return { alive: false, status: "unknown", port: null };
+    }
+    const listening = lc.active_local_ports.includes(cfgPort);
+    return {
+      alive: listening,
+      status: listening ? "confirmed" : "dead",
+      port: cfgPort,
+    };
+  }
+  // 非 127.0.0.1（如 127.0.0.2 / [::1] / 局域网 / 远程）代理未经本机探活，不得直接标为 confirmed 或 dead
+  return {
+    alive: false,
+    status: "unknown",
+    port: extractProxyPort(srv),
+  };
+}
+
+/**
+ * 概览与网络诊断页共享的系统代理状态文案与色调，确保口径严格一致
+ */
+export function describeSystemProxy(lc: {
+  tun_detected: boolean;
+  system_proxy_enabled: boolean;
+  system_proxy_server: string | null;
+  active_local_ports: number[];
+}): {
+  state: ResolvedSystemProxyPort;
+  overviewModeLabel: string;
+  overviewBadgeLabel: string;
+  overviewBadgeTone: "ok" | "info" | "warn" | "danger" | "neutral";
+  networkTitle: string;
+  networkSub: string;
+  networkTone: "ok" | "warn" | "danger" | "muted";
+} {
+  const state = resolveActiveSystemProxyPort(lc);
+  const hasPort = lc.active_local_ports.length > 0;
+  const portSuffix = state.port ? ` :${state.port}` : "";
+
+  if (lc.tun_detected && lc.system_proxy_enabled) {
+    const sysTag =
+      state.status === "dead"
+        ? `（系统代理${portSuffix} 未监听）`
+        : state.status === "unknown"
+          ? `（系统代理${portSuffix} 待核验）`
+          : portSuffix
+            ? ` (:${state.port})`
+            : "";
+    return {
+      state,
+      overviewModeLabel: `TUN + 系统代理${portSuffix}${
+        state.status === "dead"
+          ? "（未监听）"
+          : state.status === "unknown"
+            ? "（待核验）"
+            : ""
+      }`,
+      overviewBadgeLabel: "TUN + 系统代理",
+      overviewBadgeTone: "ok",
+      networkTitle: "TUN + 系统代理",
+      networkSub: `双通道接管${sysTag}`,
+      networkTone: "ok",
+    };
+  }
+  if (lc.tun_detected) {
+    return {
+      state,
+      overviewModeLabel: "仅 TUN 接管（系统代理未开）",
+      overviewBadgeLabel: "仅 TUN 接管",
+      overviewBadgeTone: "ok",
+      networkTitle: "仅 TUN 虚拟网卡",
+      networkSub: "全局接管 · 系统代理未开",
+      networkTone: "ok",
+    };
+  }
+  if (lc.system_proxy_enabled) {
+    if (state.status === "confirmed") {
+      return {
+        state,
+        overviewModeLabel: `系统代理${portSuffix}`,
+        overviewBadgeLabel: "系统代理",
+        overviewBadgeTone: "info",
+        networkTitle: `系统代理${portSuffix}`,
+        networkSub: "WinINET 已开启 · 未开 TUN",
+        networkTone: "ok",
+      };
+    }
+    if (state.status === "dead") {
+      return {
+        state,
+        overviewModeLabel: `系统代理${portSuffix}（未监听）`,
+        overviewBadgeLabel: "系统代理异常",
+        overviewBadgeTone: "danger",
+        networkTitle: `系统代理${portSuffix} 未监听`,
+        networkSub: "WinINET 指向死端口",
+        networkTone: "danger",
+      };
+    }
+    return {
+      state,
+      overviewModeLabel: state.port
+        ? `系统代理${portSuffix}（待核验）`
+        : "系统代理（状态未知）",
+      overviewBadgeLabel: "系统代理待核验",
+      overviewBadgeTone: "neutral",
+      networkTitle: `系统代理${portSuffix} 待核验`,
+      networkSub: lc.system_proxy_server?.trim()
+        ? "非回环或未解析端口，未本机探活"
+        : "WinINET 未提供代理地址",
+      networkTone: "muted",
+    };
+  }
+  if (hasPort) {
+    return {
+      state,
+      overviewModeLabel: `端口 :${lc.active_local_ports[0]}（系统代理未开）`,
+      overviewBadgeLabel: "本地端口未接管",
+      overviewBadgeTone: "warn",
+      networkTitle: `本地端口 :${lc.active_local_ports[0]}`,
+      networkSub: "系统代理与 TUN 均未开",
+      networkTone: "warn",
+    };
+  }
+  return {
+    state,
+    overviewModeLabel: "直连无代理",
+    overviewBadgeLabel: "直连",
+    overviewBadgeTone: "neutral",
+    networkTitle: "直连无代理",
+    networkSub: "直连/未监听",
+    networkTone: "muted",
+  };
+}
+
+export function isUnknownCountryCode(code?: string | null): boolean {
+  if (!code) return true;
+  const norm = code.trim().toUpperCase();
+  return (
+    norm === "" ||
+    norm === "UNKNOWN" ||
+    norm === "ZZ" ||
+    norm === "XX" ||
+    norm === "N/A"
+  );
+}
+
+/**
+ * 普通端点状态显示文案与语义（不将 HTTP 403/401 等一刀切归因为地区受限）。
+ */
+export function describeEndpointStatus(
+  name: string,
+  url: string,
+  status: EndpointStatus,
+): {
+  label: string;
+  tone: "fast" | "medium" | "slow" | "blocked" | "error";
+  tooltip: string;
+  latencyMs: number | null;
+  isDirect: boolean;
+} {
+  if (status.kind === "direct_ok" || status.kind === "proxy_ok") {
+    const ms = status.latency_ms;
+    return {
+      label: `${ms} ms`,
+      tone: ms < 300 ? "fast" : ms <= 800 ? "medium" : "slow",
+      tooltip: `${name}\n${url}`,
+      latencyMs: ms,
+      isDirect: status.kind === "direct_ok",
+    };
+  }
+  if (status.kind === "blocked_or_forbidden") {
+    return {
+      label: `HTTP ${status.status_code}`,
+      tone: "blocked",
+      tooltip: `${name}\n${url}\n返回 HTTP ${status.status_code}（请求被拒或触发站点限制，仅凭状态码无法归因地区）`,
+      latencyMs: null,
+      isDirect: false,
+    };
+  }
+  return {
+    label: status.reason || "超时/失败",
+    tone: "error",
+    tooltip: `${name}\n${url}`,
+    latencyMs: null,
+    isDirect: false,
+  };
+}
+
+/**
+ * DNS 防泄露胶囊状态（无出口 IP 或地区 UNKNOWN 时保持中性未确认；Fake-IP 文案仅限定本次解析）。
+ */
+export function describeDnsLeakStatus(
+  st: DnsLeakStatus | undefined,
+  isOffline: boolean,
+  privacyMask: boolean,
+): { label: string; isFakeIp: boolean; tone: "ok" | "warn" | "danger" | "muted"; tip: string } {
+  if (!st) {
+    return isOffline
+      ? { label: "DNS 离线", isFakeIp: false, tone: "muted", tip: "仅本地离线模式，未发起 DNS 探测。" }
+      : { label: "DNS 待测", isFakeIp: false, tone: "muted", tip: "尚未完成 DNS 泄露探测，点击右上角「刷新网络」执行检测。" };
+  }
+  if (st.kind === "offline") {
+    return { label: "DNS 离线", isFakeIp: false, tone: "muted", tip: "仅本地离线模式，未发起 DNS 探测。" };
+  }
+  if (st.kind === "fake_ip_taken_over") {
+    return {
+      label: "Fake-IP",
+      isFakeIp: true,
+      tone: "ok",
+      tip: `本次解析 api.openai.com 返回 ${st.resolved_ip} (198.18.0.0/15)，已落入 Fake-IP 网段（仅反映本次解析结果）。`,
+    };
+  }
+  if (st.kind === "safe") {
+    const hasIp = Boolean(st.dns_exit_ip?.trim());
+    const hasKnownCountry = !isUnknownCountryCode(st.country_code);
+    if (!hasIp || !hasKnownCountry) {
+      return {
+        label: "DNS 未确认",
+        isFakeIp: false,
+        tone: "muted",
+        tip: !hasIp
+          ? "未获取到递归 DNS 出口地址，无法确认是否存在 DNS 泄露。"
+          : `递归 DNS 出口 IP: ${maskPublicIp(st.dns_exit_ip!, privacyMask)}（归属地区未知，无法确认是否与代理地区一致）。`,
+      };
+    }
+    return {
+      label: `DNS 未发现泄露 (${st.country_code})`,
+      isFakeIp: false,
+      tone: "ok",
+      tip: `本次探测递归 DNS 出口 IP: ${maskPublicIp(st.dns_exit_ip!, privacyMask)} (${st.country_code})，未发现归属异常。`,
+    };
+  }
+  if (st.kind === "dns_leak") {
+    return {
+      label: `DNS 泄露 (${st.dns_country})`,
+      isFakeIp: false,
+      tone: "danger",
+      tip: `递归 DNS 出口 ${maskPublicIp(st.dns_exit_ip, privacyMask)} 落入 ${st.dns_country}，代理出口为 ${st.proxy_country ?? "-"}！建议开启 TUN / Fake-IP 模式。`,
+    };
+  }
+  return { label: "DNS 未识别", isFakeIp: false, tone: "warn", tip: st.reason };
+}
+
+/**
+ * WebRTC 防泄露胶囊状态（srflx_ips 为空时中性未知；非空未泄露时使用「未发现泄露」而非绝对安全）。
+ */
+export function describeWebRtcLeakStatus(
+  st: WebRtcLeakStatus | undefined,
+  webrtcChecking: boolean,
+  privacyMask: boolean,
+): {
+  label: string;
+  glossaryPrefix: boolean;
+  tone: "ok" | "danger" | "muted";
+  tip: string;
+} {
+  if (webrtcChecking) {
+    return {
+      label: "WebRTC 探测中...",
+      glossaryPrefix: false,
+      tone: "muted",
+      tip: "正在通过 WebView2 原生 RTCPeerConnection 探测 STUN 反射地址...",
+    };
+  }
+  if (!st || st.kind === "unchecked") {
+    return {
+      label: "WebRTC 待测",
+      glossaryPrefix: false,
+      tone: "muted",
+      tip: "点击右上角刷新按钮可执行 WebRTC STUN 泄露探测。",
+    };
+  }
+  if (st.kind === "offline") {
+    return {
+      label: "WebRTC 离线",
+      glossaryPrefix: false,
+      tone: "muted",
+      tip: "仅本地离线模式，未发起 STUN 请求。",
+    };
+  }
+  if (st.kind === "check_failed") {
+    const labels: Record<WebRtcGatherOutcome, string> = {
+      complete: "未获反射地址",
+      timeout: "采集超时",
+      stun_error: "STUN 报错",
+      unavailable: "当前环境不支持",
+      setup_failed: "启动失败",
+    };
+    return {
+      label: labels[st.reason],
+      glossaryPrefix: true,
+      tone: "muted",
+      tip: `${labels[st.reason]}。本次未获得公网反射地址，无法判断是否存在 UDP 泄露。`,
+    };
+  }
+  if (st.kind === "safe") {
+    if (st.srflx_ips.length === 0) {
+      return {
+        label: "未获反射地址",
+        glossaryPrefix: true,
+        tone: "muted",
+        tip: "未获取到 srflx 公网反射候选，无法据此确认是否存在 UDP 泄露（可能无 STUN 响应或已启用 mDNS 保护）。",
+      };
+    }
+    return {
+      label: "未发现泄露",
+      glossaryPrefix: true,
+      tone: "ok",
+      tip: `本次探测 srflx 反射地址 ${st.srflx_ips.map((ip) => maskPublicIp(ip, privacyMask)).join(", ")} 未发现归属异常（不等同绝对无泄露）。`,
+    };
+  }
+  return {
+    label: `泄露 (${st.exposed_country})`,
+    glossaryPrefix: true,
+    tone: "danger",
+    tip: `WebRTC STUN 暴露真实公网 IP: ${maskPublicIp(st.exposed_ip, privacyMask)} (${st.exposed_country})，与代理出口 (${st.proxy_country ?? "-"}) 不一致！说明 UDP 流量存在直连穿透。`,
+  };
+}
+
+export function getEgressRegionStatus(info: {
+  country_code?: string | null;
+  is_restricted_region: boolean;
+}): {
+  label: string;
+  tone: "ok" | "warn" | "neutral";
+  isUnknown: boolean;
+} {
+  if (isUnknownCountryCode(info.country_code)) {
+    return { label: "地区未知", tone: "neutral", isUnknown: true };
+  }
+  if (info.is_restricted_region) {
+    return { label: "AI 受限区", tone: "warn", isUnknown: false };
+  }
+  return { label: "常规可用", tone: "ok", isUnknown: false };
+}
+
+export function isBuiltinSystemSkillPath(path: string): boolean {
+  return /(?:^|[\\/])\.system(?:[\\/]|$)/i.test(path);
+}
+
+export function isNonDefaultAntigravityGlobalSkill(sk: {
+  agent_id: string;
+  path: string;
+}): boolean {
+  return (
+    sk.agent_id === "antigravity" &&
+    /(?:^|[\\/])global_skills(?:[\\/]|$)/i.test(sk.path)
+  );
+}
+
+export function isSkillReadOnly(
+  sk: Pick<SkillHealth, "agent_id" | "path" | "read_only">,
+): boolean {
+  return (
+    Boolean(sk.read_only) ||
+    isBuiltinSystemSkillPath(sk.path) ||
+    isNonDefaultAntigravityGlobalSkill(sk)
+  );
+}
+
+export function getSkillReadOnlyReason(
+  sk: Pick<SkillHealth, "agent_id" | "path" | "read_only" | "read_only_reason">,
+): string {
+  if (sk.read_only_reason?.trim()) return sk.read_only_reason.trim();
+  if (isBuiltinSystemSkillPath(sk.path)) return "内置技能（.system），仅只读展示";
+  if (isNonDefaultAntigravityGlobalSkill(sk)) {
+    return "非默认技能目录（global_skills），暂仅只读展示";
+  }
+  return "只读技能目录，不支持自动链接或修改";
+}
+
+export function isSkillWritableForLink(
+  sk: Pick<SkillHealth, "agent_id" | "path" | "read_only">,
+): boolean {
+  return (
+    !isSkillReadOnly(sk) &&
+    sk.agent_id !== "custom_dir" &&
+    sk.agent_id !== "shared_agents_skills"
+  );
+}
+
+/**
+ * 为聚合视图中的某个 Agent 槽位无歧义地解析对应 Skill 实例：
+ * - 优先选用默认可写实例；
+ * - 若不存在可写实例但存在只读实例（如 .system 或 global_skills），则明确标记为只读并禁止误按默认路径操作；
+ * - 若两者都不存在则返回空槽位（允许从共享库新建默认链接）。
+ */
+export function resolveAgentSkillSlot(
+  instances: SkillHealth[],
+  agentId: string,
+): {
+  instance: SkillHealth | null;
+  readOnlyInstance: SkillHealth | null;
+  hasAmbiguousWritable: boolean;
+} {
+  const matched = instances.filter((s) => s.agent_id === agentId);
+  const writable = matched.filter(isSkillWritableForLink);
+  const readOnly = matched.filter((s) => !isSkillWritableForLink(s));
+  return {
+    instance: writable[0] ?? readOnly[0] ?? null,
+    readOnlyInstance: readOnly[0] ?? null,
+    hasAmbiguousWritable: writable.length > 1,
+  };
 }
 
 const OFFICIAL_RELAY_HOSTS = new Set([
@@ -248,62 +785,147 @@ export function maskSensitiveText(raw: string, privacyMode = true): string {
   return out;
 }
 
-export async function gatherWebRtcCandidates(): Promise<
-  Array<{ candidate_type: string; ip: string; protocol: string }>
-> {
-  if (typeof RTCPeerConnection === "undefined") {
-    return [];
+export interface ParsedIceCandidate {
+  candidate_type: string;
+  ip: string;
+  protocol: string;
+}
+
+export interface IceCandidateLike {
+  candidate?: string;
+  type?: string | null;
+  address?: string | null;
+  protocol?: string | null;
+}
+
+/**
+ * 优先解析 RTCIceCandidate 结构化字段（address/type/protocol），缺失时回退解析 SDP 行。
+ */
+export function parseIceCandidate(
+  candidate: IceCandidateLike,
+): ParsedIceCandidate | null {
+  const raw = candidate.candidate ?? "";
+  const parts = raw ? raw.trim().split(/\s+/) : [];
+  const typIdx = parts.indexOf("typ");
+  const sdpIp = parts[4] ?? "";
+  const sdpProtocol = parts[2] ?? "udp";
+  const sdpType = typIdx !== -1 ? (parts[typIdx + 1] ?? "") : "";
+
+  const ip = (candidate.address?.trim() || sdpIp.trim()).replace(/^\[|\]$/g, "");
+  const candidate_type = (candidate.type?.trim() || sdpType.trim()).toLowerCase();
+  const protocol = (candidate.protocol?.trim() || sdpProtocol.trim() || "udp").toLowerCase();
+  if (!ip || !candidate_type) return null;
+  return { candidate_type, ip, protocol };
+}
+
+export interface PeerConnectionLike {
+  onicecandidate: ((ev: { candidate: IceCandidateLike | null }) => void) | null;
+  onicecandidateerror?: ((ev: unknown) => void) | null;
+  onicegatheringstatechange: (() => void) | null;
+  iceGatheringState: string;
+  createDataChannel: (label: string) => unknown;
+  createOffer: () => Promise<unknown>;
+  setLocalDescription: (offer: unknown) => Promise<void>;
+  close: () => void;
+}
+
+export const DEFAULT_WEBRTC_STUN_SERVERS: Array<{ urls: string }> = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+export async function gatherWebRtcCandidates(options?: {
+  createPeerConnection?: () => PeerConnectionLike | null;
+  timeoutMs?: number;
+  srflxGraceMs?: number;
+}): Promise<{ candidates: ParsedIceCandidate[]; outcome: WebRtcGatherOutcome }> {
+  const factory =
+    options?.createPeerConnection ??
+    (() =>
+      typeof RTCPeerConnection === "undefined"
+        ? null
+        : (new RTCPeerConnection({
+            iceServers: DEFAULT_WEBRTC_STUN_SERVERS,
+            iceTransportPolicy: "all",
+          }) as unknown as PeerConnectionLike));
+
+  let connection: PeerConnectionLike | null;
+  try {
+    connection = factory();
+  } catch {
+    return { candidates: [], outcome: "setup_failed" };
   }
-  const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: "stun:stun.cloudflare.com:3478" },
-      { urls: "stun:stun.l.google.com:19302" },
-    ],
-  });
-  const collected: Array<{ candidate_type: string; ip: string; protocol: string }> =
-    [];
+  if (!connection) {
+    return { candidates: [], outcome: "unavailable" };
+  }
+  const pc = connection;
+
+  const timeoutMs = options?.timeoutMs ?? 4000;
+  const srflxGraceMs = options?.srflxGraceMs ?? 700;
+  const collected: ParsedIceCandidate[] = [];
   const seen = new Set<string>();
 
   return new Promise((resolve) => {
     let settled = false;
-    const finish = () => {
+    let stunError = false;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let mainTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupTimers = () => {
+      if (mainTimer !== null) {
+        clearTimeout(mainTimer);
+        mainTimer = null;
+      }
+      if (graceTimer !== null) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    };
+
+    const finish = (outcome: WebRtcGatherOutcome) => {
       if (settled) return;
       settled = true;
+      cleanupTimers();
       try {
         pc.close();
       } catch {
         // ignore close errors
       }
-      resolve(collected);
+      resolve({ candidates: collected, outcome: stunError && outcome !== "setup_failed" ? "stun_error" : outcome });
     };
 
-    const timer = setTimeout(finish, 2500);
+    mainTimer = setTimeout(() => finish("timeout"), timeoutMs);
 
     pc.onicecandidate = (ev) => {
+      if (settled) return;
       if (!ev.candidate) {
-        clearTimeout(timer);
-        finish();
+        finish("complete");
         return;
       }
-      const raw = ev.candidate.candidate;
-      const parts = raw.split(/\s+/);
-      const typIdx = parts.indexOf("typ");
-      const ip = parts[4] ?? "";
-      const protocol = parts[2] ?? "udp";
-      const ctype = typIdx !== -1 ? (parts[typIdx + 1] ?? "") : "";
-      if (ip && ctype) {
-        const k = `${ctype}:${ip}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          collected.push({ candidate_type: ctype, ip, protocol });
+      const parsed = parseIceCandidate(ev.candidate);
+      if (!parsed) return;
+      const key = `${parsed.candidate_type}:${parsed.ip}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collected.push(parsed);
+        if (
+          parsed.candidate_type === "srflx" &&
+          !parsed.ip.toLowerCase().endsWith(".local") &&
+          graceTimer === null
+        ) {
+          graceTimer = setTimeout(() => finish("complete"), srflxGraceMs);
         }
       }
     };
 
+    pc.onicecandidateerror = () => {
+      stunError = true;
+    };
+
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === "complete") {
-        clearTimeout(timer);
-        finish();
+        finish("complete");
       }
     };
 
@@ -311,14 +933,10 @@ export async function gatherWebRtcCandidates(): Promise<
       pc.createDataChannel("envpulse");
       void pc
         .createOffer()
-        .then((offer) => pc.setLocalDescription(offer))
-        .catch(() => {
-          clearTimeout(timer);
-          finish();
-        });
+        .then((offer) => settled ? undefined : pc.setLocalDescription(offer))
+        .catch(() => finish("setup_failed"));
     } catch {
-      clearTimeout(timer);
-      finish();
+      finish("setup_failed");
     }
   });
 }

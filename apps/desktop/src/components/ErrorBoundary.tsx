@@ -98,15 +98,15 @@ export class ErrorBoundary extends Component<
       <div
         className={`flex h-screen w-screen items-center justify-center p-6 ${
           isDark
-            ? "bg-[#0B0B0D] text-zinc-100"
-            : "bg-[#FAFAFA] text-zinc-950"
+            ? "bg-[#0E1014] text-zinc-100"
+            : "bg-[#F6F7F9] text-zinc-950"
         }`}
       >
         <div
-          className={`w-full max-w-xl rounded-2xl border p-6 shadow-xl ${
+          className={`w-full max-w-xl rounded-xl border p-6 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.28)] ${
             isDark
-              ? "border-white/[0.08] bg-[#131316]"
-              : "border-zinc-200 bg-white"
+              ? "border-white/[0.07] bg-[#15181E]"
+              : "border-zinc-200/80 bg-white"
           }`}
         >
           <div className="flex items-start gap-3.5">
@@ -128,7 +128,7 @@ export class ErrorBoundary extends Component<
           </div>
 
           <pre
-            className={`mt-4 max-h-56 select-text overflow-auto rounded-xl border p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all ${
+            className={`mt-4 max-h-56 select-text overflow-auto rounded-xl border p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all ${
               isDark
                 ? "border-white/[0.07] bg-[#09090B] text-zinc-300"
                 : "border-zinc-200 bg-zinc-50 text-zinc-800"
@@ -143,7 +143,7 @@ export class ErrorBoundary extends Component<
               onClick={() => void this.handleCopyStack()}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-semibold transition ${
                 isDark
-                  ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-200 hover:border-white/[0.18]"
+                  ? "border-white/[0.08] bg-[#1C2028] text-zinc-200 hover:border-white/[0.18]"
                   : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-100"
               }`}
             >

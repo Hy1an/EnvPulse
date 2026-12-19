@@ -142,8 +142,11 @@ pub fn default_impact_for_rule(rule_code: &str) -> &'static str {
         "PLUGIN_HEALTH_ISSUES" => {
             "受影响的插件在运行时会被静默跳过或功能失效；建议前往「插件管理」检查入口路径并修复。"
         }
-        "PATH_BROKEN_OR_DUPLICATE" | "PATH_COMMAND_SHADOWING" => {
-            "通常不影响当前运行，仅存在失效目录、冗余条目或版本优先级风险；可前往「环境变量」一键精简或核对顺序。"
+        "PATH_BROKEN_OR_DUPLICATE" => {
+            "通常不影响当前运行，仅存在失效目录或冗余条目；可前往「环境变量」一键预览并清理用户级 PATH。"
+        }
+        "PATH_COMMAND_SHADOWING" => {
+            "通常不影响当前运行，仅存在同名命令多版本优先级覆盖；可前往「环境变量」核对生效顺序或停用商店执行别名。"
         }
         "CACHE_SAFE_RECLAIMABLE" => {
             "不影响任何功能、模型权重或历史会话，仅占用磁盘空间；可前往「缓存清理」按需安全移入回收站。"
@@ -241,6 +244,9 @@ pub enum Ipv6LeakStatus {
         direct_country: String,
         proxy_country: Option<String>,
     },
+    CheckFailed {
+        reason: String,
+    },
     Offline,
 }
 
@@ -273,9 +279,35 @@ pub struct WebRtcCandidate {
     pub protocol: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebRtcGatherOutcome {
+    #[default]
+    Complete,
+    Timeout,
+    StunError,
+    Unavailable,
+    SetupFailed,
+}
+
+impl WebRtcGatherOutcome {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Complete => "采集完成，未获公网反射地址",
+            Self::Timeout => "候选采集超时，未获公网反射地址",
+            Self::StunError => "STUN 返回错误，未获公网反射地址",
+            Self::Unavailable => "当前环境不支持 WebRTC",
+            Self::SetupFailed => "无法启动 WebRTC 探测",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WebRtcLeakStatus {
+    CheckFailed {
+        reason: WebRtcGatherOutcome,
+    },
     Safe {
         srflx_ips: Vec<String>,
     },
@@ -287,6 +319,28 @@ pub enum WebRtcLeakStatus {
     Offline,
     #[default]
     Unchecked,
+}
+
+impl WebRtcLeakStatus {
+    /// 生成不含任何 IP 明文的安全日志摘要（仅记录状态类型、候选数量与国家码）。
+    pub fn log_summary(&self) -> String {
+        match self {
+            WebRtcLeakStatus::CheckFailed { reason } => format!("check_failed({reason:?})"),
+            WebRtcLeakStatus::Safe { srflx_ips } => {
+                format!("safe(srflx_count={})", srflx_ips.len())
+            }
+            WebRtcLeakStatus::WebRtcUdpLeak {
+                exposed_country,
+                proxy_country,
+                ..
+            } => format!(
+                "leak(exposed_country={exposed_country}, proxy_country={})",
+                proxy_country.as_deref().unwrap_or("none")
+            ),
+            WebRtcLeakStatus::Offline => "offline".to_string(),
+            WebRtcLeakStatus::Unchecked => "unchecked".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -509,6 +563,10 @@ pub struct SkillHealth {
     pub detail: String,
     #[serde(default)]
     pub target_path: Option<PathBuf>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub read_only_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -708,6 +766,10 @@ pub struct EnvironmentSnapshot {
     pub snapshot_version: String,
     pub scan_id: String,
     pub platform: String,
+    #[serde(default)]
+    pub host_fingerprint: Option<String>,
+    #[serde(default)]
+    pub network_refresh_id: Option<String>,
     pub scanned_at_epoch_ms: u64,
     pub duration_ms: u64,
     pub tools: Vec<ToolInstance>,
@@ -784,6 +846,7 @@ pub struct McpCommandCheckItem {
 #[serde(rename_all = "snake_case")]
 pub enum AgentReadinessKind {
     Ready,
+    ServiceStopped,
     Blocked,
     MissingCredentials,
 }

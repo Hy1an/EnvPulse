@@ -16,13 +16,21 @@ use std::path::Path;
 pub const MCP_REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 
 pub fn check_command_exists(cmd: &str) -> bool {
-    let trimmed = cmd.trim().trim_matches('"').trim();
+    let trimmed = cmd.trim().trim_matches(['"', '\'']).trim();
     if trimmed.is_empty() {
         return false;
     }
     let as_path = expand_path_vars(trimmed);
     if is_runnable_file(&as_path) {
         return true;
+    }
+    #[cfg(windows)]
+    if (trimmed.contains('/') || trimmed.contains('\\')) && as_path.extension().is_none() {
+        for ext in ["exe", "cmd", "bat"] {
+            if is_runnable_file(&as_path.with_extension(ext)) {
+                return true;
+            }
+        }
     }
     !find_executable_in_path(trimmed).is_empty()
 }
@@ -86,18 +94,23 @@ pub fn redact_mcp_spec_secrets(mut spec: CanonicalMcpSpec) -> CanonicalMcpSpec {
 /// 当从已脱敏扫描报告中发起 MCP 同步时，从本地已配置 Agent 的磁盘配置文件中回填被脱敏的原敏感值
 pub fn hydrate_mcp_spec_from_rules(
     rules: &AgentsRuleSet,
-    spec: CanonicalMcpSpec,
+    mut spec: CanonicalMcpSpec,
 ) -> CanonicalMcpSpec {
-    let has_redacted = match &spec.transport {
+    let url_needs_hydration = |u: &str| {
+        u == MCP_REDACTED_PLACEHOLDER
+            || u.contains("[REDACTED]")
+            || u.contains("***:***@")
+            || redact_text(u) != u
+    };
+    let still_needs_hydration = |s: &CanonicalMcpSpec| match &s.transport {
         CanonicalMcpTransport::Stdio { env, .. } => {
             env.values().any(|v| v == MCP_REDACTED_PLACEHOLDER)
         }
         CanonicalMcpTransport::Http { url, headers } => {
-            url == MCP_REDACTED_PLACEHOLDER
-                || headers.values().any(|v| v == MCP_REDACTED_PLACEHOLDER)
+            url_needs_hydration(url) || headers.values().any(|v| v == MCP_REDACTED_PLACEHOLDER)
         }
     };
-    if !has_redacted {
+    if !still_needs_hydration(&spec) {
         return spec;
     }
 
@@ -141,13 +154,9 @@ pub fn hydrate_mcp_spec_from_rules(
             let Ok(Some(disk_spec)) = read_mcp_spec(dialect, &raw, lookup_name) else {
                 continue;
             };
-            match (spec.transport.clone(), disk_spec.transport) {
+            match (&mut spec.transport, disk_spec.transport) {
                 (
-                    CanonicalMcpTransport::Stdio {
-                        command,
-                        args,
-                        mut env,
-                    },
+                    CanonicalMcpTransport::Stdio { env, .. },
                     CanonicalMcpTransport::Stdio { env: disk_env, .. },
                 ) => {
                     for (k, v) in env.iter_mut() {
@@ -157,14 +166,9 @@ pub fn hydrate_mcp_spec_from_rules(
                             }
                         }
                     }
-                    return CanonicalMcpSpec {
-                        name: spec.name,
-                        transport: CanonicalMcpTransport::Stdio { command, args, env },
-                        enabled: spec.enabled,
-                    };
                 }
                 (
-                    CanonicalMcpTransport::Http { url, mut headers },
+                    CanonicalMcpTransport::Http { url, headers },
                     CanonicalMcpTransport::Http {
                         url: disk_url,
                         headers: disk_headers,
@@ -177,21 +181,16 @@ pub fn hydrate_mcp_spec_from_rules(
                             }
                         }
                     }
-                    let final_url = if redact_text(&disk_url) == url {
-                        disk_url
-                    } else {
-                        url
-                    };
-                    return CanonicalMcpSpec {
-                        name: spec.name,
-                        transport: CanonicalMcpTransport::Http {
-                            url: final_url,
-                            headers,
-                        },
-                        enabled: spec.enabled,
-                    };
+                    if url_needs_hydration(url)
+                        && (*url == MCP_REDACTED_PLACEHOLDER || redact_text(&disk_url) == *url)
+                    {
+                        *url = disk_url;
+                    }
                 }
                 _ => {}
+            }
+            if !still_needs_hydration(&spec) {
+                return spec;
             }
         }
     }
@@ -691,12 +690,14 @@ fn validate_skill_frontmatter(skill_dir: &Path) -> (bool, Option<String>, String
         return (false, None, "缺少 SKILL.md 或无法读取".to_string());
     };
 
+    // 若 skill_dir 本身是符号链接 / NTFS Junction，解析规范真实目录以正确计算目录内容 SHA-256
+    let real_dir = fs::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf());
     // 使用确定性目录内容指纹（忽略 .git / .DS_Store / __pycache__）
-    let sha = compute_dir_content_sha256(skill_dir);
+    let sha = compute_dir_content_sha256(&real_dir);
 
     let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let normalized = cleaned.replace("\r\n", "\n");
-    let mut lines = normalized.lines();
+    let mut lines = normalized.lines().skip_while(|l| l.trim().is_empty());
     if lines.next().map(|l| l.trim()) != Some("---") {
         return (
             false,
@@ -763,7 +764,8 @@ pub fn scan_custom_skills_dir(dir: &Path) -> Vec<SkillHealth> {
         let Ok(sym_meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        let is_link = sym_meta.file_type().is_symlink();
+        let target_path = platform.read_skill_link_target(&path);
+        let is_link = sym_meta.file_type().is_symlink() || target_path.is_some();
         if !(sym_meta.is_dir() || is_link) {
             continue;
         }
@@ -777,11 +779,6 @@ pub fn scan_custom_skills_dir(dir: &Path) -> Vec<SkillHealth> {
         if skill_name.starts_with('.') {
             continue;
         }
-        let target_path = if is_link {
-            platform.read_skill_link_target(&path)
-        } else {
-            None
-        };
         if is_link && !path.exists() {
             out.push(SkillHealth {
                 agent_id: "custom_dir".to_string(),
@@ -795,6 +792,8 @@ pub fn scan_custom_skills_dir(dir: &Path) -> Vec<SkillHealth> {
                 version_drifted: false,
                 detail: "符号链接/Junction 已断链（目标目录不存在）".to_string(),
                 target_path,
+                read_only: false,
+                read_only_reason: None,
             });
             continue;
         }
@@ -811,6 +810,8 @@ pub fn scan_custom_skills_dir(dir: &Path) -> Vec<SkillHealth> {
             version_drifted: false,
             detail,
             target_path,
+            read_only: false,
+            read_only_reason: None,
         });
     }
     out
@@ -852,28 +853,32 @@ pub fn scan_shared_skills(shared_dir: Option<&Path>) -> Vec<SharedSkillEntry> {
     out
 }
 
-fn scan_agent_skills(
+fn scan_skills_subdir(
     agent: &AgentRule,
+    dir: &Path,
+    builtin_system: bool,
+    non_default_reason: Option<&str>,
     platform: &dyn PlatformAdapter,
+    seen_paths: &mut HashSet<std::path::PathBuf>,
     out: &mut Vec<SkillHealth>,
 ) {
-    let Some(skills_dir) = agent.effective_skills_dir() else {
-        return;
-    };
-    if !skills_dir.is_dir() {
+    if !dir.is_dir() {
         return;
     }
-
-    let Ok(entries) = fs::read_dir(&skills_dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
 
     for entry_res in entries.flatten() {
         let path = entry_res.path();
+        if !seen_paths.insert(path.clone()) {
+            continue;
+        }
         let Ok(sym_meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        let is_link = sym_meta.file_type().is_symlink();
+        let target_path = platform.read_skill_link_target(&path);
+        let is_link = sym_meta.file_type().is_symlink() || target_path.is_some();
         let is_dir_or_link = sym_meta.is_dir() || is_link;
         if !is_dir_or_link {
             continue;
@@ -886,17 +891,39 @@ fn scan_agent_skills(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
+        if skill_name == ".system" && !builtin_system && !is_link {
+            // 扫描 Codex 等工具的 .system 内置技能目录（严格只读）
+            scan_skills_subdir(
+                agent,
+                &path,
+                true,
+                non_default_reason,
+                platform,
+                seen_paths,
+                out,
+            );
+            continue;
+        }
         if skill_name.starts_with('.') {
             continue;
         }
 
-        let target_path = if is_link {
-            platform.read_skill_link_target(&path)
+        let (read_only, read_only_reason) = if builtin_system {
+            (true, Some("内置技能（.system），仅只读展示".to_string()))
+        } else if let Some(reason) = non_default_reason {
+            (true, Some(reason.to_string()))
         } else {
-            None
+            (false, None)
         };
 
         if is_link && !path.exists() {
+            let detail = if builtin_system {
+                "内置技能（.system）· 符号链接/Junction 已断链（目标目录不存在）".to_string()
+            } else if non_default_reason.is_some() {
+                "非默认目录（只读）· 符号链接/Junction 已断链（目标目录不存在）".to_string()
+            } else {
+                "符号链接/Junction 已断链（目标目录不存在）".to_string()
+            };
             out.push(SkillHealth {
                 agent_id: agent.id.clone(),
                 agent_name: agent.display_name.clone(),
@@ -907,13 +934,22 @@ fn scan_agent_skills(
                 frontmatter_valid: false,
                 content_sha256: None,
                 version_drifted: false,
-                detail: "符号链接/Junction 已断链（目标目录不存在）".to_string(),
+                detail,
                 target_path,
+                read_only,
+                read_only_reason,
             });
             continue;
         }
 
-        let (frontmatter_valid, content_sha256, detail) = validate_skill_frontmatter(&path);
+        let (frontmatter_valid, content_sha256, raw_detail) = validate_skill_frontmatter(&path);
+        let detail = if builtin_system {
+            format!("内置技能（.system）· {raw_detail}")
+        } else if non_default_reason.is_some() {
+            format!("非默认目录（只读）· {raw_detail}")
+        } else {
+            raw_detail
+        };
 
         out.push(SkillHealth {
             agent_id: agent.id.clone(),
@@ -927,7 +963,50 @@ fn scan_agent_skills(
             version_drifted: false,
             detail,
             target_path,
+            read_only,
+            read_only_reason,
         });
+    }
+}
+
+fn scan_agent_skills(
+    agent: &AgentRule,
+    platform: &dyn PlatformAdapter,
+    out: &mut Vec<SkillHealth>,
+) {
+    let Some(skills_dir) = agent.effective_skills_dir() else {
+        return;
+    };
+    let mut seen_paths = HashSet::new();
+    scan_skills_subdir(
+        agent,
+        &skills_dir,
+        false,
+        None,
+        platform,
+        &mut seen_paths,
+        out,
+    );
+
+    // Antigravity 同时兼容 ~/.gemini/antigravity/skills 与 ~/.gemini/antigravity/global_skills
+    // global_skills 属非默认目录，明确标记为只读以防止误对默认 skills/<name> 执行 link/unlink/unify
+    if agent.id == "antigravity" {
+        let global_skills = expand_path_vars(if cfg!(windows) {
+            r"%USERPROFILE%\.gemini\antigravity\global_skills"
+        } else {
+            "~/.gemini/antigravity/global_skills"
+        });
+        if global_skills != skills_dir {
+            scan_skills_subdir(
+                agent,
+                &global_skills,
+                false,
+                Some("非默认技能目录（global_skills），暂仅只读展示"),
+                platform,
+                &mut seen_paths,
+                out,
+            );
+        }
     }
 }
 

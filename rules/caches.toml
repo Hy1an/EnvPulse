@@ -388,3 +388,73 @@ dirs = ['%GOPATH%\pkg\mod\cache', '%USERPROFILE%\go\pkg\mod\cache']
 
 [cache_target.paths.linux]
 dirs = ["~/go/pkg/mod/cache"]
+
+[[cache_target]]
+id = "windsurf_cache"
+display_name = "Windsurf 渲染与编译缓存"
+owner_tool = "windsurf"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Windsurf IDE 浏览器渲染与 GPU 缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\Windsurf\Cache', '%APPDATA%\Windsurf\CachedData', '%APPDATA%\Windsurf\Code Cache', '%APPDATA%\Windsurf\GPUCache']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/Windsurf/Cache", "~/.config/Windsurf/CachedData"]
+
+[[cache_target]]
+id = "kiro_cache"
+display_name = "Kiro 渲染与编译缓存"
+owner_tool = "kiro"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Kiro IDE 浏览器渲染与 GPU 缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\Kiro\Cache', '%APPDATA%\Kiro\CachedData', '%APPDATA%\Kiro\Code Cache', '%APPDATA%\Kiro\GPUCache']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/Kiro/Cache", "~/.config/Kiro/CachedData"]
+
+[[cache_target]]
+id = "trae_cache"
+display_name = "Trae / Trae CN 渲染缓存"
+owner_tool = "trae_cn"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Trae IDE 网页渲染与临时缓存，清理不影响工作区与配置。"
+
+[cache_target.paths.windows]
+dirs = ['%APPDATA%\Trae CN\Cache', '%APPDATA%\Trae CN\CachedData', '%APPDATA%\Trae\Cache', '%APPDATA%\Trae\CachedData']
+
+[cache_target.paths.linux]
+dirs = ["~/.config/Trae CN/Cache", "~/.config/Trae/Cache"]
+
+[[cache_target]]
+id = "yarn_cache"
+display_name = "Yarn 下载缓存"
+owner_tool = "yarn"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "Yarn 全局包下载缓存，清理后按需重新拉取。"
+
+[cache_target.paths.windows]
+dirs = ['%LOCALAPPDATA%\Yarn\Cache']
+
+[cache_target.paths.linux]
+dirs = ["~/.cache/yarn"]
+
+[[cache_target]]
+id = "puppeteer_cache"
+display_name = "Puppeteer 浏览器内核缓存"
+owner_tool = "puppeteer"
+risk_level = "safe_cache"
+hardlink_heavy = false
+description = "MCP Server 或浏览器自动化下载的 Chrome/Chromium 缓存，可安全清理。"
+
+[cache_target.paths.windows]
+dirs = ['%USERPROFILE%\.cache\puppeteer']
+
+[cache_target.paths.linux]
+dirs = ["~/.cache/puppeteer"]

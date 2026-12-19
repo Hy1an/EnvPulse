@@ -61,6 +61,60 @@ pub async fn test_byok_connection(
     model: &str,
     unsaved_api_key: Option<&str>,
 ) -> ByokTestResult {
+    test_byok_connection_with_protocol(base_url, model, unsaved_api_key, "openai_chat").await
+}
+
+fn build_protocol_models_url(parsed: &mut reqwest::Url, protocol: &str) {
+    let clean_path = parsed.path().trim_end_matches('/').to_string();
+    match protocol {
+        "anthropic" => {
+            let stripped = clean_path
+                .strip_suffix("/messages")
+                .unwrap_or(&clean_path)
+                .trim_end_matches('/');
+            let next = if stripped.is_empty() {
+                "/v1/models".to_string()
+            } else if stripped.ends_with("/models") {
+                stripped.to_string()
+            } else {
+                format!("{stripped}/models")
+            };
+            parsed.set_path(&next);
+        }
+        "gemini" => {
+            let next = if clean_path.is_empty() {
+                "/v1beta/models".to_string()
+            } else if clean_path.ends_with("/models") {
+                clean_path
+            } else {
+                format!("{clean_path}/models")
+            };
+            parsed.set_path(&next);
+        }
+        _ => {
+            let stripped = clean_path
+                .strip_suffix("/responses")
+                .or_else(|| clean_path.strip_suffix("/chat/completions"))
+                .unwrap_or(&clean_path)
+                .trim_end_matches('/');
+            let next = if stripped.is_empty() {
+                "/models".to_string()
+            } else if stripped.ends_with("/models") {
+                stripped.to_string()
+            } else {
+                format!("{stripped}/models")
+            };
+            parsed.set_path(&next);
+        }
+    }
+}
+
+pub async fn test_byok_connection_with_protocol(
+    base_url: &str,
+    model: &str,
+    unsaved_api_key: Option<&str>,
+    protocol: &str,
+) -> ByokTestResult {
     let start = std::time::Instant::now();
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
@@ -108,15 +162,8 @@ pub async fn test_byok_connection(
         };
     }
 
-    if !parsed.path().trim_end_matches('/').ends_with("/models") {
-        let base_path = parsed.path().trim_end_matches('/').to_string();
-        let next_path = if base_path.is_empty() {
-            "/models".to_string()
-        } else {
-            format!("{base_path}/models")
-        };
-        parsed.set_path(&next_path);
-    }
+    let proto = protocol.trim().to_ascii_lowercase();
+    build_protocol_models_url(&mut parsed, &proto);
 
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(2500))
@@ -131,8 +178,23 @@ pub async fn test_byok_connection(
     };
 
     let mut req = client.get(parsed);
-    if let Some(k) = key {
-        req = req.bearer_auth(k);
+    match proto.as_str() {
+        "anthropic" => {
+            req = req.header("anthropic-version", "2023-06-01");
+            if let Some(k) = key {
+                req = req.header("x-api-key", k);
+            }
+        }
+        "gemini" => {
+            if let Some(k) = key {
+                req = req.header("x-goog-api-key", k);
+            }
+        }
+        _ => {
+            if let Some(k) = key {
+                req = req.bearer_auth(k);
+            }
+        }
     }
 
     match req.send().await {

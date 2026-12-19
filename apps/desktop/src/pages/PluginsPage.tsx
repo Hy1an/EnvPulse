@@ -546,7 +546,11 @@ export function PluginsPage({
                       type="button"
                       onClick={() => setTrashTarget(p)}
                       title="安全移入系统回收站"
-                      className="rounded-lg border border-transparent p-1.5 text-red-400 transition hover:border-red-400/30 hover:bg-red-400/10"
+                      className={`rounded-lg border border-transparent p-1.5 transition ${
+                        isDark
+                          ? "text-rose-300 hover:border-rose-400/30 hover:bg-rose-400/12"
+                          : "text-rose-600 hover:border-rose-500/25 hover:bg-rose-500/10"
+                      }`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -598,13 +602,13 @@ export function PluginsPage({
                 <AlertTriangle className="h-4.5 w-4.5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold">
+                <h3 className="text-[15px] font-semibold">
                   确认将本地插件移入系统回收站
                 </h3>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
                   将把「{trashTarget.name}」移入系统回收站并记录至操作审计日志（需恢复时请前往系统回收站还原）：
                 </p>
-                <div className={`mt-1.5 break-all font-mono text-[11px] ${textMuted}`}>
+                <div className={`mt-1.5 break-all font-mono text-xs ${textMuted}`}>
                   {maskPath(trashTarget.path, privacyMask)}
                 </div>
               </div>
@@ -648,7 +652,7 @@ export function PluginsPage({
               <Terminal className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-[15px] font-semibold">
                 委托原生 `dsh plugin` 管理依赖
               </h3>
               <p className={`mt-0.5 ${textMuted}`}>
@@ -691,7 +695,7 @@ export function PluginsPage({
                 placeholder="例如: add github:dsh-external/xxx#main 或 why pkg-name"
                 className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                   isDark
-                    ? "border-white/[0.08] bg-[#1A1A1F] text-zinc-100"
+                    ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
                     : "border-zinc-200 bg-zinc-50 text-zinc-900"
                 }`}
               />
@@ -703,7 +707,7 @@ export function PluginsPage({
                   退出码 {cliOutput.exit_code} · 快照 {cliOutput.snapshot_id}
                 </div>
                 <pre
-                  className={`max-h-40 select-text overflow-auto rounded-lg border p-2.5 font-mono text-[11px] ${
+                  className={`max-h-40 select-text overflow-auto rounded-lg border p-2.5 font-mono text-xs ${
                     isDark
                       ? "border-white/[0.06] bg-[#09090B] text-zinc-300"
                       : "border-zinc-200 bg-zinc-50 text-zinc-800"

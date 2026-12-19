@@ -223,11 +223,11 @@ export function SnapshotsPage({
                   className={`absolute -left-[31px] top-4 flex h-3.5 w-3.5 items-center justify-center rounded-full border-2 ${
                     isAudit || s.rolled_back_at
                       ? isDark
-                        ? "border-[#0B0B0D] bg-zinc-500"
-                        : "border-[#FAFAFA] bg-zinc-400"
+                        ? "border-[#0E1014] bg-zinc-500"
+                        : "border-[#F6F7F9] bg-zinc-400"
                       : isDark
-                        ? "border-[#0B0B0D] bg-zinc-200"
-                        : "border-[#FAFAFA] bg-zinc-800"
+                        ? "border-[#0E1014] bg-zinc-200"
+                        : "border-[#F6F7F9] bg-zinc-800"
                   }`}
                 />
 
@@ -246,7 +246,7 @@ export function SnapshotsPage({
                         ) : isSkillOp ? (
                           <Link2 className="h-4 w-4 text-sky-400" />
                         ) : isPluginOp ? (
-                          <Puzzle className="h-4 w-4 text-violet-400" />
+                          <Puzzle className="h-4 w-4 text-[#5A84EB]" />
                         ) : isRegOp ? (
                           <Terminal className="h-4 w-4 text-sky-400" />
                         ) : (
@@ -351,11 +351,11 @@ export function SnapshotsPage({
                       {diffDetail && diffDetail.diffs.length > 0 ? (
                         diffDetail.diffs.map((d, idx) => (
                           <div key={idx} className="space-y-1">
-                            <div className="select-text font-mono text-[11px] font-semibold">
+                            <div className="select-text font-mono text-xs font-semibold">
                               {maskPath(d.original_path, privacyMask)}
                             </div>
                             <pre
-                              className={`max-h-52 select-text overflow-auto rounded-lg border p-2.5 font-mono text-[11px] ${
+                              className={`max-h-52 select-text overflow-auto rounded-lg border p-2.5 font-mono text-xs ${
                                 isDark
                                   ? "border-white/[0.06] bg-[#09090B] text-zinc-300"
                                   : "border-zinc-200/70 bg-zinc-50 text-zinc-800"
@@ -373,7 +373,7 @@ export function SnapshotsPage({
                           {(s.fingerprints ?? []).map((fp, i) => (
                             <div
                               key={i}
-                              className="select-text font-mono text-[11px]"
+                              className="select-text font-mono text-xs"
                             >
                               {maskPath(fp.target_uri, privacyMask)} (sha256:{" "}
                               {fp.content_sha256.slice(0, 12)}…)
@@ -406,7 +406,7 @@ export function SnapshotsPage({
                 <AlertTriangle className="h-4.5 w-4.5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold">确认一键回滚快照</h3>
+                <h3 className="text-[15px] font-semibold">确认一键回滚快照</h3>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
                   将先校验当前配置未被外部手动修改，再从快照{" "}
                   <span className="font-mono font-semibold">
@@ -455,7 +455,7 @@ export function SnapshotsPage({
                 <AlertTriangle className="h-4.5 w-4.5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold">
+                <h3 className="text-[15px] font-semibold">
                   检测到外部手动修改，是否强制覆盖回滚？
                 </h3>
                 <p className={`mt-1 leading-relaxed ${textSecondary}`}>
@@ -466,11 +466,11 @@ export function SnapshotsPage({
 
             {conflictPrompt.report.conflict_diff?.diffs.map((d, idx) => (
               <div key={idx} className="space-y-1">
-                <div className="select-text font-mono text-[11px] font-semibold">
+                <div className="select-text font-mono text-xs font-semibold">
                   {maskPath(d.original_path, privacyMask)}
                 </div>
                 <pre
-                  className={`max-h-56 select-text overflow-auto rounded-lg border p-2.5 font-mono text-[11px] ${
+                  className={`max-h-56 select-text overflow-auto rounded-lg border p-2.5 font-mono text-xs ${
                     isDark
                       ? "border-white/[0.07] bg-[#09090B] text-zinc-300"
                       : "border-zinc-200 bg-zinc-50 text-zinc-800"

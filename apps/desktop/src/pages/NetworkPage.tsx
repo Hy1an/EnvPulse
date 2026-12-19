@@ -22,12 +22,19 @@ import type {
   IpType,
 } from "../types";
 import {
+  describeDnsLeakStatus,
+  describeEndpointStatus,
+  describeSystemProxy,
+  describeWebRtcLeakStatus,
+  getEgressRegionStatus,
+  isUnknownCountryCode,
   maskPath,
   maskPublicIp,
   maskRelayHost,
 } from "../utils";
 
 function countryTagText(code: string): string {
+  if (isUnknownCountryCode(code)) return "地区未知";
   const c = code.toUpperCase();
   const names: Record<string, string> = {
     US: "美国",
@@ -100,8 +107,8 @@ function routeBadgeMeta(kind: AgentRouteKind, isDark: boolean) {
       return {
         label: "自定义中转",
         cls: isDark
-          ? "bg-violet-400/15 text-violet-300"
-          : "bg-violet-50 text-violet-700",
+          ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
+          : "bg-[#3A62C4]/10 text-[#2E50A6]",
       };
     case "local_model":
       return {
@@ -248,24 +255,34 @@ export function NetworkPage({
   const leak = net.leak_report;
   const ipv6Pill = (() => {
     const st = leak?.ipv6;
-    if (!st || st.kind === "ipv6_disabled") {
+    if (!st) {
+      return isOffline
+        ? {
+            label: "IPv6 离线",
+            tone: "muted" as const,
+            tip: "仅本地离线模式，未发起探测。",
+          }
+        : {
+            label: "IPv6 待测",
+            tone: "muted" as const,
+            tip: "尚未完成 IPv6 泄露探测，点击右上角「刷新网络」执行检测。",
+          };
+    }
+    if (st.kind === "ipv6_disabled") {
       return {
         label: "IPv6 未启用",
-        leaking: false,
-        tip: "本机 IPv6 不可达或已禁用，不存在 IPv6 直连泄露风险。",
+        tone: "muted" as const,
+        tip: "该次扫描未检测到可用的 IPv6 出口。",
       };
     }
     if (st.kind === "safe") {
-      const ctry =
-        st.country_code && st.country_code !== "UNKNOWN"
-          ? ` (${st.country_code})`
-          : "";
+      const known = st.direct_ipv6 && !isUnknownCountryCode(st.country_code);
       return {
-        label: `IPv6 安全${ctry}`,
-        leaking: false,
+        label: known ? `IPv6 未发现泄露 (${st.country_code})` : "IPv6 未确认",
+        tone: known ? "ok" as const : "muted" as const,
         tip: st.direct_ipv6
-          ? `直连 IPv6 ${maskPublicIp(st.direct_ipv6, privacyMask)} 与当前出口归属一致。`
-          : "IPv6 链路安全。",
+          ? `本次 IPv6 出口 ${maskPublicIp(st.direct_ipv6, privacyMask)}，${known ? `归属 ${st.country_code}` : "归属地区未知"}。`
+          : "未获得可供比较的 IPv6 出口。",
       };
     }
     if (st.kind === "ipv6_leak") {
@@ -275,109 +292,56 @@ export function NetworkPage({
             <GlossaryTerm term="IPv6 泄露" isDark={isDark} /> ({st.direct_country})
           </span>
         ),
-        leaking: true,
+        tone: "danger" as const,
         tip: `直连 IPv6 ${maskPublicIp(st.direct_ipv6, privacyMask)} 归属 ${st.direct_country}，与代理区 (${st.proxy_country ?? "-"}) 不一致！建议关闭系统 IPv6 或开启代理客户端 IPv6 接管。`,
+      };
+    }
+    if (st.kind === "check_failed") {
+      return {
+        label: st.reason.startsWith("IPv6 探测超时") ? "IPv6 探测超时" : "IPv6 未确认",
+        tone: "warn" as const,
+        tip: st.reason || "IPv6 探测超时或失败，无法确认是否启用或存在泄露。",
       };
     }
     return {
       label: "IPv6 离线",
-      leaking: false,
+      tone: "muted" as const,
       tip: "仅本地离线模式，未发起探测。",
     };
   })();
 
   const dnsPill = (() => {
-    const st = leak?.dns;
-    if (!st || st.kind === "offline") {
-      return {
-        label: "DNS 离线",
-        leaking: false,
-        tip: "仅本地离线模式，未发起 DNS 探测。",
-      };
-    }
-    if (st.kind === "fake_ip_taken_over") {
-      return {
-        label: (
-          <span>
-            DNS <GlossaryTerm term="Fake-IP" isDark={isDark} /> 接管
-          </span>
-        ),
-        leaking: false,
-        tip: `api.openai.com 解析至 ${st.resolved_ip} (198.18.0.0/15)，已由代理 Fake-IP 接管，无本地 DNS 泄露。`,
-      };
-    }
-    if (st.kind === "safe") {
-      const ctry =
-        st.country_code && st.country_code !== "UNKNOWN"
-          ? ` (${st.country_code})`
-          : "";
-      return {
-        label: `DNS 安全${ctry}`,
-        leaking: false,
-        tip: st.dns_exit_ip
-          ? `递归 DNS 出口 IP: ${maskPublicIp(st.dns_exit_ip, privacyMask)} (${st.country_code ?? "-"})`
-          : "递归 DNS 探测安全。",
-      };
-    }
-    if (st.kind === "dns_leak") {
-      return {
-        label: `DNS 泄露 (${st.dns_country})`,
-        leaking: true,
-        tip: `递归 DNS 出口 ${maskPublicIp(st.dns_exit_ip, privacyMask)} 落入 ${st.dns_country}，代理出口为 ${st.proxy_country ?? "-"}！建议开启 TUN / Fake-IP 模式。`,
-      };
-    }
+    const d = describeDnsLeakStatus(leak?.dns, isOffline, privacyMask);
     return {
-      label: "DNS 未识别",
-      leaking: false,
-      tip: st.reason,
+      label: d.isFakeIp ? (
+        <span>
+          DNS <GlossaryTerm term="Fake-IP" isDark={isDark} /> 接管
+        </span>
+      ) : (
+        d.label
+      ),
+      tone: d.tone,
+      tip: d.tip,
     };
   })();
 
   const webrtcPill = (() => {
-    if (webrtcChecking) {
-      return {
-        label: "WebRTC 探测中...",
-        leaking: false,
-        tip: "正在通过 WebView2 原生 RTCPeerConnection 探测 STUN 反射地址...",
-      };
-    }
-    const st = leak?.webrtc;
-    if (!st || st.kind === "unchecked") {
-      return {
-        label: "WebRTC 待测",
-        leaking: false,
-        tip: "点击右上角刷新按钮可执行 WebRTC STUN 泄露探测。",
-      };
-    }
-    if (st.kind === "offline") {
-      return {
-        label: "WebRTC 离线",
-        leaking: false,
-        tip: "仅本地离线模式，未发起 STUN 请求。",
-      };
-    }
-    if (st.kind === "safe") {
-      return {
-        label: (
-          <span>
-            <GlossaryTerm term="WebRTC / UDP" display="WebRTC" isDark={isDark} /> 安全
-          </span>
-        ),
-        leaking: false,
-        tip:
-          st.srflx_ips.length > 0
-            ? `srflx 反射地址 ${st.srflx_ips.map((ip) => maskPublicIp(ip, privacyMask)).join(", ")} 未暴露真实归属。`
-            : "未检测到暴露真实公网 IP 的 srflx 候选（安全或已启用 mDNS 保护）。",
-      };
-    }
+    const w = describeWebRtcLeakStatus(
+      leak?.webrtc,
+      webrtcChecking,
+      privacyMask,
+    );
     return {
-      label: (
+      label: w.glossaryPrefix ? (
         <span>
-          <GlossaryTerm term="WebRTC / UDP" display="WebRTC" isDark={isDark} /> 泄露 ({st.exposed_country})
+          <GlossaryTerm term="WebRTC / UDP" display="WebRTC" isDark={isDark} />{" "}
+          {w.label}
         </span>
+      ) : (
+        w.label
       ),
-      leaking: true,
-      tip: `WebRTC STUN 暴露真实公网 IP: ${maskPublicIp(st.exposed_ip, privacyMask)} (${st.exposed_country})，与代理出口 (${st.proxy_country ?? "-"}) 不一致！说明 UDP 流量存在直连穿透。`,
+      tone: w.tone,
+      tip: w.tip,
     };
   })();
 
@@ -395,23 +359,74 @@ export function NetworkPage({
       ? "缺回环放行"
       : "变量与回环正常";
 
-  const proxyAlive = lc.tun_detected || lc.active_local_ports.length > 0;
-  const proxyTitle = lc.tun_detected
-    ? "TUN 虚拟网卡"
-    : lc.active_local_ports.length > 0
-      ? `本地代理 :${lc.active_local_ports[0]}`
-      : "直连无代理";
-  const proxyTone =
-    lc.system_proxy_enabled &&
-    lc.active_local_ports.length === 0 &&
-    !lc.tun_detected
-      ? "danger"
-      : proxyAlive
-        ? "ok"
-        : "muted";
+  const hasPort = lc.active_local_ports.length > 0;
+  const sysProxy = describeSystemProxy(lc);
+  const sysProxyState = sysProxy.state;
+  const proxyTitle = sysProxy.networkTitle;
+  const proxySub = sysProxy.networkSub;
+  const proxyTone = sysProxy.networkTone;
 
+  const modePill =
+    lc.tun_detected && lc.system_proxy_enabled
+      ? {
+          label: "TUN + 系统代理",
+          tip: "TUN 虚拟网卡（接管全局/CLI 流量）与系统代理（WinINET）均已开启。",
+          cls: isDark
+            ? "bg-emerald-400/15 text-emerald-300"
+            : "bg-emerald-50 text-emerald-700",
+        }
+      : lc.tun_detected
+        ? {
+            label: "仅 TUN 模式",
+            tip: "当前仅开启 TUN 虚拟网卡接管全机流量，系统代理开关处于关闭状态。",
+            cls: isDark
+              ? "bg-emerald-400/15 text-emerald-300"
+              : "bg-emerald-50 text-emerald-700",
+          }
+        : lc.system_proxy_enabled
+          ? {
+              label:
+                sysProxyState.status === "confirmed"
+                  ? "仅系统代理模式"
+                  : sysProxyState.status === "dead"
+                    ? "系统代理异常"
+                    : "系统代理（待核验）",
+              tip:
+                sysProxyState.status === "confirmed"
+                  ? "仅开启系统代理（WinINET，主要对浏览器/桌面应用生效）；终端 CLI 未开 TUN 时需注入代理环境变量。"
+                  : sysProxyState.status === "dead"
+                    ? "系统代理已开启但指向的本机端口未监听。"
+                    : "系统代理已开启，但目标为非回环地址或未解析出端口，未在本机执行端口探活。",
+              cls:
+                sysProxyState.status === "dead"
+                  ? isDark
+                    ? "bg-red-400/15 text-red-300"
+                    : "bg-red-50 text-red-700"
+                  : sysProxyState.status === "confirmed"
+                    ? isDark
+                      ? "bg-sky-400/15 text-sky-300"
+                      : "bg-sky-50 text-sky-700"
+                    : `${subtleCls} ${textSecondary}`,
+            }
+          : hasPort
+            ? {
+                label: "本地端口未接管",
+                tip: "检测到代理端口正在监听，但系统代理和 TUN 模式均未开启，应用默认仍直连出网。",
+                cls: isDark
+                  ? "bg-amber-400/15 text-amber-300"
+                  : "bg-amber-50 text-amber-700",
+              }
+            : {
+                label: "直连无代理",
+                tip: "未检测到活跃代理端口或 TUN 虚拟网卡。",
+                cls: `${subtleCls} ${textSecondary}`,
+              };
+
+  const effectiveRegion = effectiveEgress
+    ? getEgressRegionStatus(effectiveEgress)
+    : null;
   const egressTitle = effectiveEgress
-    ? `${effectiveEgress.country_code}${
+    ? `${effectiveRegion?.isUnknown ? "地区未知" : effectiveEgress.country_code}${
         effectiveEgress.ip_type === "Residential"
           ? " · 住宅"
           : effectiveEgress.ip_type === "Datacenter"
@@ -423,13 +438,15 @@ export function NetworkPage({
     : "出口未探测";
   const egressSub = effectiveEgress
     ? maskPublicIp(effectiveEgress.ip, privacyMask)
-    : report.offline_mode
+    : isOffline
       ? "仅本地模式"
       : "无公网响应";
   const egressTone = effectiveEgress
-    ? effectiveEgress.is_restricted_region
+    ? effectiveRegion?.tone === "warn"
       ? "warn"
-      : "ok"
+      : effectiveRegion?.tone === "ok"
+        ? "ok"
+        : "muted"
     : "muted";
 
   const targetTotal = devEndpoints.length;
@@ -449,9 +466,9 @@ export function NetworkPage({
       {/* 顶部网络请求路径图 */}
       <div className={`${cardCls} p-4`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold">网络请求路径</h3>
+          <h3 className="text-[15px] font-semibold">网络请求路径</h3>
           <div className="flex items-center gap-4">
-            <div className={`flex items-center gap-3 text-[11px] ${textMuted}`}>
+            <div className={`flex items-center gap-3 text-xs ${textMuted}`}>
               <span className="flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 畅通
@@ -487,7 +504,7 @@ export function NetworkPage({
             { title: "本机终端", subtitle: envSub, tone: envTone },
             {
               title: proxyTitle,
-              subtitle: proxyAlive ? "通道就绪" : "直连/未监听",
+              subtitle: proxySub,
               tone: proxyTone,
             },
             {
@@ -506,20 +523,27 @@ export function NetworkPage({
         />
       </div>
 
-      {/* 出口对比标题行：分流状态 + 外链复核 */}
+      {/* 出口对比标题行：接管模式 + 分流状态 + 外链复核 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h3 className="text-sm font-semibold">出口对比与网络画像</h3>
+          <h3 className="text-[15px] font-semibold">出口对比与网络画像</h3>
+          <AppTooltip isDark={isDark} content={modePill.tip}>
+            <span
+              className={`inline-flex cursor-help items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${modePill.cls}`}
+            >
+              {modePill.label}
+            </span>
+          </AppTooltip>
           {bothIpsPresent && (
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                 ipsSame
                   ? isDark
-                    ? "bg-amber-400/15 text-amber-300"
-                    : "bg-amber-50 text-amber-700"
+                    ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
+                    : "bg-[#3A62C4]/10 text-[#2E50A6]"
                   : isDark
-                    ? "bg-emerald-400/15 text-emerald-300"
-                    : "bg-emerald-50 text-emerald-700"
+                    ? "bg-[#30CCA4]/14 text-[#73DEC0]"
+                    : "bg-[#1F9E78]/10 text-[#157558]"
               }`}
             >
               {ipsSame ? (
@@ -552,13 +576,17 @@ export function NetworkPage({
         </div>
       </div>
 
-      {/* 1. 双列对比主卡：本机直连出口 vs 当前代理出口 */}
+      {/* 1. 双列对比主卡：绕过系统代理通道 vs 系统代理/本地端口通道 */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <EgressChannelCard
-          title="本机直连出口"
-          subtitle="强制绕过系统代理直接探测"
+          title={lc.tun_detected ? "绕过系统代理通道" : "本机直连出口"}
+          subtitle={
+            lc.tun_detected
+              ? "未走 HTTP 系统代理（当前受 TUN 虚拟网卡接管）"
+              : "强制绕过系统代理直接探测"
+          }
           info={net.direct_ip}
-          tun={false}
+          tun={lc.tun_detected}
           offline={isOffline}
           privacyMask={privacyMask}
           isDark={isDark}
@@ -567,15 +595,34 @@ export function NetworkPage({
           textMuted={textMuted}
         />
         <EgressChannelCard
-          title="当前代理出口"
+          title={
+            lc.system_proxy_enabled
+              ? "系统代理出口"
+              : hasPort
+                ? "本地代理端口出口"
+                : "代理通道出口"
+          }
           subtitle={
-            lc.system_proxy_server
-              ? `经代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}`
-              : "经当前生效代理链路"
+            lc.system_proxy_enabled
+              ? lc.system_proxy_server
+                ? sysProxyState.status === "confirmed"
+                  ? `经系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}`
+                  : sysProxyState.status === "dead"
+                    ? `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}（端口未监听）`
+                    : `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}（未本机探活）`
+                : "系统代理已开启（未提供地址，状态未知）"
+              : hasPort
+                ? `系统代理未开 · 经本地端口 :${lc.active_local_ports[0]} 探测`
+                : "未开启系统代理且无本地监听端口"
           }
           info={net.proxy_ip}
-          tun={lc.tun_detected}
+          tun={false}
           offline={isOffline}
+          emptyHint={
+            (lc.system_proxy_enabled || hasPort) && devOkCount > 0
+              ? "代理通道连通（当前 IP 查询源受限或超时，可在设置中切换数据源）"
+              : undefined
+          }
           privacyMask={privacyMask}
           isDark={isDark}
           cardCls={cardCls}
@@ -589,24 +636,32 @@ export function NetworkPage({
         className={`${cardCls} flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs`}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <span className={`mr-0.5 text-[11px] font-semibold ${textMuted}`}>
+          <span className={`mr-0.5 text-xs font-semibold ${textMuted}`}>
             防泄露
           </span>
           {[ipv6Pill, dnsPill, webrtcPill].map((pill, idx) => (
             <AppTooltip key={idx} isDark={isDark} content={pill.tip}>
               <span
-                className={`inline-flex cursor-default items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-                  pill.leaking
+                className={`inline-flex cursor-default items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                  pill.tone === "danger"
                     ? isDark
                       ? "bg-red-400/15 text-red-300"
                       : "bg-red-50 text-red-700"
-                    : `${subtleCls} ${textSecondary}`
+                    : pill.tone === "warn"
+                      ? isDark
+                        ? "bg-amber-400/15 text-amber-300"
+                        : "bg-amber-50 text-amber-700"
+                      : `${subtleCls} ${textSecondary}`
                 }`}
               >
-                {pill.leaking ? (
+                {pill.tone === "danger" ? (
                   <ShieldAlert className="h-3.5 w-3.5 text-red-400" />
-                ) : (
+                ) : pill.tone === "warn" ? (
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+                ) : pill.tone === "ok" ? (
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <ShieldCheck className={`h-3.5 w-3.5 ${textMuted}`} />
                 )}
                 <span>{pill.label}</span>
               </span>
@@ -614,7 +669,7 @@ export function NetworkPage({
           ))}
         </div>
 
-        <div className={`flex flex-wrap items-center gap-2.5 text-[11px] ${textMuted}`}>
+        <div className={`flex flex-wrap items-center gap-2.5 text-xs ${textMuted}`}>
           <span className="tabular-nums">
             存活端口：
             <strong className={textSecondary}>
@@ -641,10 +696,10 @@ export function NetworkPage({
           className={`flex items-center justify-between border-b px-4 py-3 ${dividerCls}`}
         >
           <div>
-            <h3 className="text-sm font-semibold">
+            <h3 className="text-[15px] font-semibold">
               本地 Agent 真实出口实测
             </h3>
-            <p className={`mt-0.5 text-[11px] ${textMuted}`}>
+            <p className={`mt-0.5 text-xs ${textMuted}`}>
               按真实运行时优先级（专属代理 &gt; 环境变量 &gt;{" "}
               <GlossaryTerm term="TUN 接管" isDark={isDark} /> &gt; 系统代理）还原并无 Key 实测可达性
             </p>
@@ -668,6 +723,15 @@ export function NetworkPage({
                 ag.verdict === "geo_blocked403" ||
                 ag.verdict === "waf_blocked";
 
+              const targetText = maskRelayHost(ag.target_host, privacyMask);
+              const exitText = ag.exit_ip
+                ? `${maskPublicIp(ag.exit_ip, privacyMask)} · ${
+                    ag.exit_country ?? "-"
+                  }`
+                : ag.route_kind === "local_model"
+                  ? "本机回环"
+                  : "-";
+
               return (
                 <AppTooltip
                   key={ag.tool_id}
@@ -675,7 +739,7 @@ export function NetworkPage({
                   content={maskPublicIp(maskPath(ag.detail, privacyMask), privacyMask)}
                 >
                   <div
-                    className={`grid grid-cols-1 items-center gap-2 px-4 py-2.5 text-xs md:grid-cols-[1.05fr_205px_1.05fr_1fr_auto] ${
+                    className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-xs xl:grid xl:grid-cols-[minmax(130px,1fr)_minmax(175px,1.15fr)_minmax(0,1.25fr)_minmax(145px,0.95fr)_auto] xl:gap-3 ${
                       hasWarning
                         ? isDark
                           ? "bg-amber-500/[0.04]"
@@ -694,7 +758,10 @@ export function NetworkPage({
                           size={18}
                         />
                       </div>
-                      <span className="truncate text-[13.5px] font-semibold">
+                      <span
+                        className="truncate text-[13.5px] font-semibold"
+                        title={ag.display_name}
+                      >
                         {ag.display_name}
                       </span>
                     </div>
@@ -744,31 +811,27 @@ export function NetworkPage({
                     {/* 目标端点 */}
                     <div
                       className={`min-w-0 truncate font-mono text-xs ${textSecondary}`}
+                      title={targetText}
                     >
-                      {maskRelayHost(ag.target_host, privacyMask)}
+                      {targetText}
                     </div>
 
                     {/* 实际出口 IP · 地区 */}
                     <div
-                      className={`truncate text-xs tabular-nums ${
+                      className={`min-w-0 truncate text-xs tabular-nums ${
                         ag.exit_ip ? "font-mono" : ""
                       } ${textSecondary}`}
+                      title={exitText}
                     >
-                      {ag.exit_ip
-                        ? `${maskPublicIp(ag.exit_ip, privacyMask)} · ${
-                            ag.exit_country ?? "-"
-                          }`
-                        : ag.route_kind === "local_model"
-                          ? "本机回环"
-                          : "-"}
+                      {exitText}
                     </div>
 
                     {/* 状态与延迟（主状态「可达 / 地区受限」，HTTP 状态码弱化作次级灰字） */}
-                    <div className="flex items-center justify-end gap-1.5">
+                    <div className="flex min-w-0 items-center justify-end gap-1.5 whitespace-nowrap">
                       {vm.subCode && (
                         <AppTooltip isDark={isDark} content={vm.tip}>
                           <span
-                            className={`hidden cursor-help font-mono text-[11px] tabular-nums sm:inline ${textMuted}`}
+                            className={`hidden cursor-help font-mono text-xs tabular-nums sm:inline ${textMuted}`}
                           >
                             {vm.subCode}
                           </span>
@@ -793,7 +856,7 @@ export function NetworkPage({
       {/* 4. 常用 AI 与开发服务（直接展示紧凑卡片网格，无需点击展开） */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold">常用 AI 与开发服务</h3>
+          <h3 className="text-[15px] font-semibold">常用 AI 与开发服务</h3>
           <span className={`text-xs tabular-nums ${textMuted}`}>
             {devEndpoints.length > 0
               ? `${devOkCount}/${devEndpoints.length} 连通`
@@ -808,52 +871,31 @@ export function NetworkPage({
         ) : (
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
             {devEndpoints.map((ep) => {
-              const st = ep.status as EndpointStatus;
-              const isDirect = st.kind === "direct_ok";
-              const ms =
-                st.kind === "direct_ok" || st.kind === "proxy_ok"
-                  ? st.latency_ms
-                  : null;
-
-              let pillCls = isDark
-                ? "bg-red-400/15 text-red-300"
-                : "bg-red-50 text-red-700";
-              let statusText = "超时/失败";
-
-              if (ms !== null) {
-                if (ms < 300) {
-                  pillCls = isDark
+              const info = describeEndpointStatus(
+                ep.name,
+                ep.url,
+                ep.status as EndpointStatus,
+              );
+              const { isDirect, latencyMs: ms, label: statusText } = info;
+              const pillCls =
+                info.tone === "fast"
+                  ? isDark
                     ? "bg-emerald-400/15 text-emerald-300"
-                    : "bg-emerald-50 text-emerald-700";
-                } else if (ms <= 800) {
-                  pillCls = isDark
-                    ? "bg-amber-400/15 text-amber-300"
-                    : "bg-amber-50 text-amber-700";
-                } else {
-                  pillCls = isDark
-                    ? "bg-orange-400/15 text-orange-300"
-                    : "bg-orange-50 text-orange-700";
-                }
-                statusText = `${ms} ms`;
-              } else if (st.kind === "blocked_or_forbidden") {
-                pillCls = isDark
-                  ? "bg-orange-400/15 text-orange-300"
-                  : "bg-orange-50 text-orange-700";
-                statusText = "地区受限";
-              } else if (st.kind === "timeout_or_failed") {
-                statusText = st.reason;
-              }
+                    : "bg-emerald-50 text-emerald-700"
+                  : info.tone === "medium"
+                    ? isDark
+                      ? "bg-amber-400/15 text-amber-300"
+                      : "bg-amber-50 text-amber-700"
+                    : info.tone === "slow" || info.tone === "blocked"
+                      ? isDark
+                        ? "bg-orange-400/15 text-orange-300"
+                        : "bg-orange-50 text-orange-700"
+                      : isDark
+                        ? "bg-red-400/15 text-red-300"
+                        : "bg-red-50 text-red-700";
 
               return (
-                <AppTooltip
-                  key={ep.url}
-                  isDark={isDark}
-                  content={
-                    st.kind === "blocked_or_forbidden"
-                      ? `${ep.url}\n返回 HTTP ${st.status_code}（当前出口地区受限或触发服务商风控）`
-                      : ep.url
-                  }
-                >
+                <AppTooltip key={ep.url} isDark={isDark} content={info.tooltip}>
                   <div
                     className={`${cardCls} flex items-center justify-between gap-2 px-3 py-2.5 text-xs`}
                   >
@@ -864,7 +906,10 @@ export function NetworkPage({
                         <BrandIcon id={ep.name} size={18} />
                       </div>
                       <div className="min-w-0">
-                        <div className="truncate text-[13px] font-semibold">
+                        <div
+                          className="truncate text-[13px] font-semibold"
+                          title={ep.name}
+                        >
                           {ep.name}
                         </div>
                         <div className={`text-xs ${textMuted}`}>
@@ -894,6 +939,7 @@ function EgressChannelCard({
   info,
   tun,
   offline,
+  emptyHint,
   privacyMask,
   isDark,
   cardCls,
@@ -905,6 +951,7 @@ function EgressChannelCard({
   info: ExitIpInfo | null;
   tun: boolean;
   offline: boolean;
+  emptyHint?: string;
   privacyMask: boolean;
   isDark: boolean;
   cardCls: string;
@@ -921,7 +968,7 @@ function EgressChannelCard({
             <span className="text-[13px] font-semibold">{title}</span>
             {tun && (
               <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                className={`rounded px-1.5 py-0.5 text-[12px] font-semibold ${
                   isDark
                     ? "bg-emerald-400/15 text-emerald-300"
                     : "bg-emerald-50 text-emerald-700"
@@ -935,7 +982,7 @@ function EgressChannelCard({
         </div>
         {tb && (
           <span
-            className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold ${tb.cls}`}
+            className={`shrink-0 rounded px-2 py-0.5 text-xs font-semibold ${tb.cls}`}
           >
             {tb.label}
           </span>
@@ -948,7 +995,7 @@ function EgressChannelCard({
         >
           {offline
             ? "仅本地离线模式，未发起外网探测"
-            : "未获取到该通道出口 IP（可能未配置代理或请求超时）"}
+            : (emptyHint ?? "未获取到该通道出口 IP（可能未配置代理或请求超时）")}
         </div>
       ) : (
         <div className="mt-3 space-y-2.5 text-xs">
@@ -956,17 +1003,20 @@ function EgressChannelCard({
             className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 ${subtleCls}`}
           >
             <div className="min-w-0">
-              <div className={`text-[11px] ${textMuted}`}>出口 IP</div>
-              <div className="mt-0.5 select-text truncate font-mono text-base font-semibold tabular-nums">
+              <div className={`text-xs ${textMuted}`}>出口 IP</div>
+              <div
+                className="mt-0.5 select-text truncate font-mono text-base font-semibold tabular-nums"
+                title={maskPublicIp(info.ip, privacyMask)}
+              >
                 {maskPublicIp(info.ip, privacyMask)}
               </div>
             </div>
 
             <div className="shrink-0 text-right">
-              <div className={`text-[11px] ${textMuted}`}>国家 / 地区</div>
+              <div className={`text-xs ${textMuted}`}>国家 / 地区</div>
               <div className="mt-0.5 flex items-center justify-end gap-1.5 font-semibold">
                 <span
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                  className={`rounded px-1.5 py-0.5 text-xs font-semibold ${
                     isDark
                       ? "bg-white/[0.07] text-zinc-200"
                       : "bg-white text-zinc-800"
@@ -975,24 +1025,34 @@ function EgressChannelCard({
                   {countryTagText(info.country_code)}
                 </span>
                 <span
-                  className={`rounded px-2 py-0.5 text-xs font-semibold ${
-                    info.is_restricted_region
-                      ? isDark
+                  className={`rounded px-2 py-0.5 text-xs font-semibold ${(() => {
+                    const reg = getEgressRegionStatus(info);
+                    if (reg.tone === "warn") {
+                      return isDark
                         ? "bg-amber-400/15 text-amber-300"
-                        : "bg-amber-100 text-amber-800"
-                      : isDark
+                        : "bg-amber-100 text-amber-800";
+                    }
+                    if (reg.tone === "ok") {
+                      return isDark
                         ? "bg-emerald-400/15 text-emerald-300"
-                        : "bg-emerald-100 text-emerald-800"
-                  }`}
+                        : "bg-emerald-100 text-emerald-800";
+                    }
+                    return isDark
+                      ? "bg-white/[0.07] text-zinc-300"
+                      : "bg-zinc-200/80 text-zinc-600";
+                  })()}`}
                 >
-                  {info.is_restricted_region ? "AI 受限区" : "常规可用"}
+                  {getEgressRegionStatus(info).label}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 px-0.5 text-[11px]">
-            <span className={`truncate ${textMuted}`}>
+          <div className="flex items-center justify-between gap-2 px-0.5 text-xs">
+            <span
+              className={`truncate ${textMuted}`}
+              title={[info.asn, info.isp].filter(Boolean).join(" ") || "-"}
+            >
               {[info.asn, info.isp].filter(Boolean).join(" ") || "-"}
             </span>
             <span className={`shrink-0 ${textMuted}`}>源: {info.provider}</span>

@@ -303,19 +303,14 @@ pub fn toggle_dsh_patch_yaml(content: &str, plugin_key: &str, enable: bool) -> R
                             if mapping_matches_plugin(ins_map, plugin_key) {
                                 apply_dsh_mapping_toggle(ins_map, enable);
                                 found = true;
-                                break;
                             }
                         }
                     }
-                }
-                if found {
-                    break;
                 }
             }
             if mapping_matches_plugin(m, plugin_key) {
                 apply_dsh_mapping_toggle(m, enable);
                 found = true;
-                break;
             }
         }
     }
@@ -468,7 +463,204 @@ pub fn toggle_opencode_plugin_jsonc(
     Ok(restore_utf8_bom(had_bom, root.to_string()))
 }
 
-/// 无损切换 Pi settings.json 的 disabledExtensions 数组
+/// 规范化 Pi 1.10.0 `extensions` 中的精确路径模式（对齐 package-manager.js `normalizeExactPattern`）。
+pub(crate) fn normalize_pi_exact_pattern(raw: &str) -> String {
+    let trimmed = raw
+        .strip_prefix("./")
+        .or_else(|| raw.strip_prefix(r".\"))
+        .unwrap_or(raw);
+    trimmed.replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+fn pi_exact_matches_target(
+    candidate: &str,
+    ext_rel_key: &str,
+    abs_file_path: Option<&Path>,
+) -> bool {
+    let norm_cand = normalize_pi_exact_pattern(candidate);
+    let norm_rel = normalize_pi_exact_pattern(ext_rel_key);
+    if norm_cand == norm_rel {
+        return true;
+    }
+    if let Some(abs) = abs_file_path {
+        let abs_str = abs.to_string_lossy();
+        let abs_stripped = abs_str.strip_prefix(r"\\?\").unwrap_or(&abs_str);
+        if norm_cand == normalize_pi_exact_pattern(abs_stripped) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 校验 Pi 1.10.0 全局自动发现单文件扩展键：仅允许 `extensions/<single_file.(ts|js)>`。
+pub fn validate_pi_global_ext_key(ext_rel_key: &str) -> Result<()> {
+    let Some(fname) = ext_rel_key.strip_prefix("extensions/") else {
+        anyhow::bail!("安全拦截：Pi 全局扩展键必须以 extensions/ 开头: {ext_rel_key}");
+    };
+    if fname.is_empty()
+        || fname.starts_with('.')
+        || fname.ends_with('.')
+        || fname.ends_with(' ')
+        || fname.contains('/')
+        || fname.contains('\\')
+        || fname.contains('*')
+        || fname.contains('?')
+        || fname.contains(':')
+        || fname.chars().any(|c| (c as u32) < 0x20)
+    {
+        anyhow::bail!("安全拦截：非法的 Pi 全局单文件扩展键: {ext_rel_key}");
+    }
+    let ext = Path::new(fname)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if ext != "ts" && ext != "js" {
+        anyhow::bail!("安全拦截：Pi 1.10.0 仅自动发现 .ts/.js 单文件扩展: {ext_rel_key}");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PiExtensionRuleState {
+    pub enabled: bool,
+    pub can_toggle: bool,
+    pub reason: Option<String>,
+}
+
+/// 对齐 Pi 1.10.0 `isEnabledByOverrides` 语义评估全局单文件扩展状态：
+/// - `!pattern` glob 排除无法在无 minimatch 依赖下精确求值 -> 保守只读；
+/// - 显式 plain 项声明同一文件 -> 保守只读；
+/// - `-path`（精确禁用）优先于 `+path`（精确启用）。
+pub(crate) fn evaluate_pi_global_extension_state(
+    extensions_entries: &[String],
+    ext_rel_key: &str,
+    abs_file_path: Option<&Path>,
+) -> PiExtensionRuleState {
+    let mut has_glob_exclude = false;
+    let mut has_plain_match = false;
+    let mut has_force_include = false;
+    let mut has_force_exclude = false;
+
+    for raw in extensions_entries {
+        if raw.starts_with('!') {
+            has_glob_exclude = true;
+        } else if let Some(rest) = raw.strip_prefix('+') {
+            if pi_exact_matches_target(rest, ext_rel_key, abs_file_path) {
+                has_force_include = true;
+            }
+        } else if let Some(rest) = raw.strip_prefix('-') {
+            if pi_exact_matches_target(rest, ext_rel_key, abs_file_path) {
+                has_force_exclude = true;
+            }
+        } else if pi_exact_matches_target(raw, ext_rel_key, abs_file_path) {
+            has_plain_match = true;
+        }
+    }
+
+    if has_plain_match {
+        return PiExtensionRuleState {
+            enabled: !has_force_exclude,
+            can_toggle: false,
+            reason: Some(
+                "settings.json 的 extensions 数组已显式声明该文件，已保守设为只读".to_string(),
+            ),
+        };
+    }
+
+    if has_glob_exclude {
+        let enabled = if has_force_exclude {
+            false
+        } else {
+            has_force_include
+        };
+        return PiExtensionRuleState {
+            enabled,
+            can_toggle: false,
+            reason: Some("settings.json 的 extensions 含 ! glob 规则，已保守设为只读".to_string()),
+        };
+    }
+
+    PiExtensionRuleState {
+        enabled: !has_force_exclude,
+        can_toggle: true,
+        reason: None,
+    }
+}
+
+/// 按 Pi 1.10.0 宿主真实语义无损切换全局单文件扩展：
+/// 写入/移除 `settings.json` 中 `extensions` 数组的 `-extensions/<filename.(ts|js)>`，
+/// 完整保留注释、其他字段与历史 `disabledExtensions` 字段。
+pub fn toggle_pi_extension_entry_json(
+    content: &str,
+    ext_rel_key: &str,
+    enable: bool,
+) -> Result<String> {
+    toggle_pi_extension_entry_json_with_base(content, ext_rel_key, enable, None)
+}
+
+pub fn toggle_pi_extension_entry_json_with_base(
+    content: &str,
+    ext_rel_key: &str,
+    enable: bool,
+    abs_file_path: Option<&Path>,
+) -> Result<String> {
+    validate_pi_global_ext_key(ext_rel_key)?;
+    let (had_bom, body) = split_utf8_bom(content);
+    let base = if body.trim().is_empty() {
+        "{\n}".to_string()
+    } else {
+        body.to_string()
+    };
+    let root = CstRootNode::parse(&base, &ParseOptions::default())
+        .map_err(|e| anyhow::anyhow!("Pi settings.json 语法损坏: {e}"))?;
+    let root_obj = ensure_json_root_object(&root)?;
+
+    // 检查现有 extensions 字段（若为启用且尚无该字段则无需创建）
+    let existing_prop = root_obj.get("extensions");
+    if existing_prop.is_none() && enable {
+        return Ok(restore_utf8_bom(had_bom, root.to_string()));
+    }
+
+    let arr = ensure_json_child_array(&root_obj, "extensions")?;
+    let existing = arr.elements();
+
+    let mut entries = Vec::new();
+    for el in &existing {
+        let entry = el
+            .as_string_lit()
+            .and_then(|value| value.decoded_value().ok())
+            .context("Pi extensions 数组包含非字符串项，无法安全切换")?;
+        entries.push(entry);
+    }
+    let state = evaluate_pi_global_extension_state(&entries, ext_rel_key, abs_file_path);
+    if !state.can_toggle {
+        anyhow::bail!(
+            "{}",
+            state
+                .reason
+                .unwrap_or_else(|| "settings.json 规则复杂，已保守拒绝自动修改".to_string())
+        );
+    }
+
+    if enable {
+        for el in existing {
+            if let Some(v) = el.as_string_lit().and_then(|s| s.decoded_value().ok()) {
+                if let Some(rest) = v.strip_prefix('-') {
+                    if pi_exact_matches_target(rest, ext_rel_key, abs_file_path) {
+                        el.remove();
+                    }
+                }
+            }
+        }
+    } else if state.enabled {
+        let entry = format!("-{ext_rel_key}");
+        arr.append(CstInputValue::String(escape_for_cst_string(&entry)));
+    }
+
+    Ok(restore_utf8_bom(had_bom, root.to_string()))
+}
+
+/// 无损切换 Pi 旧版 settings.json 的 disabledExtensions 数组（保留供兼容旧测试，宿主 1.10.0 请使用 `toggle_pi_extension_entry_json`）
 pub fn toggle_pi_extension_json(content: &str, ext_name: &str, enable: bool) -> Result<String> {
     assert_not_empty_key(ext_name)?;
     let (had_bom, body) = split_utf8_bom(content);
@@ -528,6 +720,12 @@ impl PluginToggleFixer {
         assert_safe_plugin_target_path(&config_path)?;
         assert_not_empty_key(&plugin_key)?;
         validate_plugin_host_filename(host, &config_path)?;
+        if host == PluginHost::Pi {
+            if scope != "global" {
+                anyhow::bail!("安全拦截：项目级 Pi 扩展不支持写入全局 settings.json");
+            }
+            validate_pi_global_ext_key(&plugin_key)?;
+        }
         if fs::symlink_metadata(&config_path).is_ok_and(|m| m.file_type().is_symlink()) {
             anyhow::bail!("安全拦截：禁止修改指向外部的符号链接配置文件");
         }
@@ -556,7 +754,15 @@ impl PluginToggleFixer {
             PluginHost::OpenCode => {
                 toggle_opencode_plugin_jsonc(current, &self.plugin_key, self.enable)
             }
-            PluginHost::Pi => toggle_pi_extension_json(current, &self.plugin_key, self.enable),
+            PluginHost::Pi => {
+                let abs_path = self.config_path.parent().map(|d| d.join(&self.plugin_key));
+                toggle_pi_extension_entry_json_with_base(
+                    current,
+                    &self.plugin_key,
+                    self.enable,
+                    abs_path.as_deref(),
+                )
+            }
         }
     }
 
@@ -715,19 +921,28 @@ impl SafeFixer for PluginToggleFixer {
                             })
                             .unwrap_or(false)
                     }
-                    PluginHost::Pi => serde_json::from_str::<serde_json::Value>(clean)
-                        .ok()
-                        .and_then(|v| {
-                            v.get("disabledExtensions")
-                                .and_then(|a| a.as_array())
-                                .map(|arr| {
-                                    let is_disabled = arr
+                    PluginHost::Pi => {
+                        let abs_path = self.config_path.parent().map(|d| d.join(&self.plugin_key));
+                        jsonc_parser::parse_to_serde_value(clean, &Default::default())
+                            .ok()
+                            .flatten()
+                            .is_some_and(|v| {
+                                let ext_entries: Vec<String> = match v.get("extensions") {
+                                    None => Vec::new(),
+                                    Some(serde_json::Value::Array(arr)) => arr
                                         .iter()
-                                        .any(|x| x.as_str() == Some(self.plugin_key.as_str()));
-                                    is_disabled == !self.enable
-                                })
-                        })
-                        .unwrap_or(false),
+                                        .filter_map(|x| x.as_str().map(str::to_string))
+                                        .collect(),
+                                    Some(_) => return false,
+                                };
+                                let st = evaluate_pi_global_extension_state(
+                                    &ext_entries,
+                                    &self.plugin_key,
+                                    abs_path.as_deref(),
+                                );
+                                st.can_toggle && st.enabled == self.enable
+                            })
+                    }
                 }
             }
             Err(_) => false,

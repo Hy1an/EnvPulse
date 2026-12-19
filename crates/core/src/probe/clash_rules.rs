@@ -27,6 +27,7 @@ pub struct ClashRuleEntry {
 pub struct ClashRuleEngine {
     pub client_name: String,
     pub mode: String,
+    pub tun_enabled: Option<bool>,
     pub global_selected: Option<String>,
     pub group_selected: HashMap<String, String>,
     pub rules: Vec<ClashRuleEntry>,
@@ -103,8 +104,14 @@ pub struct ClashRouteMatch {
 }
 
 #[derive(Deserialize)]
+struct MihomoTunCfg {
+    enable: Option<bool>,
+}
+
+#[derive(Deserialize)]
 struct MihomoConfigsResp {
     mode: Option<String>,
+    tun: Option<MihomoTunCfg>,
 }
 
 #[derive(Deserialize)]
@@ -413,10 +420,12 @@ fn parse_mihomo_responses(
         }
     }
 
-    let mode = configs_body
-        .and_then(|b| serde_json::from_str::<MihomoConfigsResp>(b).ok())
-        .and_then(|c| c.mode)
+    let parsed_cfg = configs_body.and_then(|b| serde_json::from_str::<MihomoConfigsResp>(b).ok());
+    let mode = parsed_cfg
+        .as_ref()
+        .and_then(|c| c.mode.clone())
         .unwrap_or_else(|| "rule".to_string());
+    let tun_enabled = parsed_cfg.and_then(|c| c.tun).and_then(|t| t.enable);
 
     let rules_json: MihomoRulesResp = serde_json::from_str(rules_body).ok()?;
     let mut rules = Vec::new();
@@ -469,6 +478,7 @@ fn parse_mihomo_responses(
     Some(ClashRuleEngine {
         client_name: client_name.to_string(),
         mode: mode.to_ascii_lowercase(),
+        tun_enabled,
         global_selected,
         group_selected,
         rules,
@@ -677,6 +687,10 @@ fn load_from_clash_yaml(client_name: &str, yaml_path: &Path) -> Option<ClashRule
         .and_then(|v| v.as_str())
         .unwrap_or("rule")
         .to_ascii_lowercase();
+    let tun_enabled = doc
+        .get("tun")
+        .and_then(|t| t.get("enable"))
+        .and_then(|v| v.as_bool());
 
     let mut group_selected = HashMap::new();
     if let Some(groups) = doc.get("proxy-groups").and_then(|v| v.as_sequence()) {
@@ -708,6 +722,7 @@ fn load_from_clash_yaml(client_name: &str, yaml_path: &Path) -> Option<ClashRule
     Some(ClashRuleEngine {
         client_name: client_name.to_string(),
         mode,
+        tun_enabled,
         global_selected: group_selected.get("GLOBAL").cloned(),
         group_selected,
         rules,
@@ -858,20 +873,24 @@ pub fn load_active_clash_engine_with_control(
 impl ClashRuleEngine {
     fn resolve_leaf_node(&self, group_or_node: &str) -> Option<String> {
         let mut cur = group_or_node.to_string();
+        let mut hops = 0usize;
         for _ in 0..8 {
             if matches!(cur.as_str(), "DIRECT" | "REJECT" | "PASS") {
                 return Some(cur);
             }
             if let Some(next) = self.group_selected.get(&cur) {
                 if next == &cur {
-                    return Some(cur);
+                    return None;
                 }
                 cur = next.clone();
+                hops += 1;
             } else {
-                return Some(cur);
+                // 未通过 group_selected 解析出真实选中项时（如无 now 字段的静态 YAML），
+                // 绝不把策略组名伪造成叶子节点名返回。
+                return if hops > 0 { Some(cur) } else { None };
             }
         }
-        Some(cur)
+        None
     }
 
     pub fn match_host(&self, host_with_port: &str) -> Option<ClashRouteMatch> {

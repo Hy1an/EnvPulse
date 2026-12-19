@@ -84,6 +84,7 @@ export type Ipv6LeakStatus =
       direct_country: string;
       proxy_country: string | null;
     }
+  | { kind: "check_failed"; reason: string }
   | { kind: "offline" };
 
 export type DnsLeakStatus =
@@ -108,7 +109,10 @@ export interface WebRtcCandidate {
   protocol: string;
 }
 
+export type WebRtcGatherOutcome = "complete" | "timeout" | "stun_error" | "unavailable" | "setup_failed";
+
 export type WebRtcLeakStatus =
+  | { kind: "check_failed"; reason: WebRtcGatherOutcome }
   | { kind: "safe"; srflx_ips: string[] }
   | {
       kind: "web_rtc_udp_leak";
@@ -179,6 +183,11 @@ export interface NetworkRefreshPayload {
   network: NetworkHealthReport;
   egress_lookup_links: ExternalLookupLink[];
   findings: Finding[];
+  readiness_report?: ReadinessReport | null;
+  readiness_findings?: Finding[] | null;
+  scan_id?: string | null;
+  network_refresh_id?: string | null;
+  persisted?: boolean;
 }
 
 export interface ProcessUsage {
@@ -266,6 +275,8 @@ export interface SkillHealth {
   version_drifted: boolean;
   detail: string;
   target_path?: string | null;
+  read_only?: boolean;
+  read_only_reason?: string | null;
 }
 
 export interface SharedSkillEntry {
@@ -383,6 +394,7 @@ export interface EnvironmentSnapshot {
   snapshot_version: string;
   scan_id: string;
   platform: string;
+  network_refresh_id?: string | null;
   scanned_at_epoch_ms: number;
   duration_ms: number;
   tools: ToolInstance[];
@@ -445,6 +457,7 @@ export interface McpCommandCheckItem {
 
 export type AgentReadinessKind =
   | "ready"
+  | "service_stopped"
   | "blocked"
   | "missing_credentials";
 
@@ -589,6 +602,12 @@ export interface CustomIpProvider {
   enabled: boolean;
 }
 
+export type ByokProtocol =
+  | "openai_chat"
+  | "openai_responses"
+  | "anthropic"
+  | "gemini";
+
 export interface AppSettings {
   theme: ThemePreference;
   privacyMask: boolean;
@@ -598,6 +617,7 @@ export interface AppSettings {
   customIpProviders: CustomIpProvider[];
   customProxyPort: string;
   probeTimeoutMs: number;
+  byokProtocol?: ByokProtocol;
   byokBaseUrl: string;
   byokModel: string;
   ignoredRuleCodes: string[];

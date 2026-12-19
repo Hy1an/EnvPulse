@@ -58,9 +58,11 @@ use envpulse_core::repair::skill_fixer::{
 };
 use envpulse_core::repair::snapshot::{
     compute_action_hash, create_snapshot_full_in, create_snapshot_in,
-    create_snapshot_with_diffs_in, rollback_snapshot_with_platform_force_in,
-    rollback_snapshot_with_platform_in, save_plan_with_action_in, validate_safe_id,
-    verify_and_consume_plan_in, SnapshotMeta,
+    create_snapshot_with_diffs_in, merge_network_refresh_into_latest_in,
+    patch_latest_scan_webrtc_bound_in, patch_latest_scan_webrtc_in,
+    rollback_snapshot_with_platform_force_in, rollback_snapshot_with_platform_in,
+    save_plan_with_action_in, validate_safe_id, verify_and_consume_plan_in, NetworkRefreshMerge,
+    SnapshotMeta, WebRtcPatchBinding,
 };
 use envpulse_core::rules::{
     expand_path_vars, is_portable_mode_in, resolve_app_data_dir_for_exe, AgentPathSpec, AgentRule,
@@ -305,6 +307,8 @@ fn minimal_report(findings: Vec<Finding>) -> FullScanReport {
             snapshot_version: "0.1.0".to_string(),
             scan_id: "prop-scan".to_string(),
             platform: "windows".to_string(),
+            host_fingerprint: None,
+            network_refresh_id: None,
             scanned_at_epoch_ms: 0,
             duration_ms: 100,
             tools: Vec::new(),
@@ -1837,6 +1841,7 @@ proptest! {
         let engine = ClashRuleEngine {
             client_name: "Mihomo".to_string(),
             mode: "rule".to_string(),
+            tun_enabled: None,
             global_selected: None,
             group_selected,
             rules: vec![
@@ -1971,4 +1976,203 @@ proptest! {
             prop_assert!(!default_impact_for_rule(code).is_empty());
         }
     }
+}
+
+#[test]
+fn reg_path_shadowing_impact_and_webrtc_scan_sync() {
+    let shadow_impact = default_impact_for_rule("PATH_COMMAND_SHADOWING");
+    let broken_impact = default_impact_for_rule("PATH_BROKEN_OR_DUPLICATE");
+    assert!(!shadow_impact.contains("一键精简"));
+    assert!(shadow_impact.contains("核对生效顺序"));
+    assert!(broken_impact.contains("清理用户级 PATH"));
+
+    let tmp = TempDir::new().unwrap();
+    let scans_dir = tmp.path().join("scans");
+    fs::create_dir_all(&scans_dir).unwrap();
+
+    let mut base_report = minimal_report(vec![]);
+    base_report.offline_mode = false;
+    base_report.snapshot.scan_id = "scan-full-1".to_string();
+    base_report.snapshot.host_fingerprint = Some("host-a".to_string());
+    base_report.snapshot.scanned_at_epoch_ms = 1700000000000;
+    base_report.snapshot.network_refresh_id = None;
+    base_report.egress_lookup_links = vec![envpulse_core::model::ExternalLookupLink {
+        id: "orig".to_string(),
+        name: "Original".to_string(),
+        url: "https://example.com/orig".to_string(),
+    }];
+
+    // latest.json 带有额外的差异字段，用于证明历史修补不会用 latest 整份覆盖历史
+    let mut latest_with_extra = base_report.clone();
+    latest_with_extra.egress_lookup_links = vec![envpulse_core::model::ExternalLookupLink {
+        id: "mutated-in-latest".to_string(),
+        name: "Mutated".to_string(),
+        url: "https://example.com/mutated".to_string(),
+    }];
+    let latest_json = serde_json::to_string_pretty(&latest_with_extra).unwrap();
+    let hist_json = serde_json::to_string_pretty(&base_report).unwrap();
+    fs::write(scans_dir.join("latest.json"), &latest_json).unwrap();
+    fs::write(scans_dir.join("scan_20261219_000501.json"), &hist_json).unwrap();
+
+    let mut older_report = base_report.clone();
+    older_report.snapshot.scan_id = "scan-full-0".to_string();
+    older_report.snapshot.scanned_at_epoch_ms = 1699999000000;
+    let older_json = serde_json::to_string_pretty(&older_report).unwrap();
+    fs::write(scans_dir.join("scan_20261218_230000.json"), &older_json).unwrap();
+
+    let leak_status = WebRtcLeakStatus::WebRtcUdpLeak {
+        exposed_ip: "203.0.113.5".to_string(),
+        exposed_country: "CN".to_string(),
+        proxy_country: Some("US".to_string()),
+    };
+
+    // 1. 跨主机 / 旧 scan_id 绑定必须拒绝写入
+    let wrong_host = WebRtcPatchBinding {
+        expected_scan_id: "scan-full-1".to_string(),
+        expected_refresh_id: None,
+        expected_host_fingerprint: "host-other".to_string(),
+        patch_history: true,
+    };
+    let (_, applied_wrong_host) =
+        patch_latest_scan_webrtc_bound_in(&scans_dir, &leak_status, &wrong_host).unwrap();
+    assert!(!applied_wrong_host);
+
+    let wrong_scan = WebRtcPatchBinding {
+        expected_scan_id: "scan-stale".to_string(),
+        expected_refresh_id: None,
+        expected_host_fingerprint: "host-a".to_string(),
+        patch_history: true,
+    };
+    let (_, applied_wrong_scan) =
+        patch_latest_scan_webrtc_bound_in(&scans_dir, &leak_status, &wrong_scan).unwrap();
+    assert!(!applied_wrong_scan);
+
+    // 2. 本次全扫绑定修补：仅修补历史中的 WebRTC 字段，绝不用 latest 整份覆盖其他字段
+    let full_binding = WebRtcPatchBinding {
+        expected_scan_id: "scan-full-1".to_string(),
+        expected_refresh_id: None,
+        expected_host_fingerprint: "host-a".to_string(),
+        patch_history: true,
+    };
+    let (added, applied_ok) =
+        patch_latest_scan_webrtc_bound_in(&scans_dir, &leak_status, &full_binding).unwrap();
+    assert!(added.is_some());
+    assert!(applied_ok);
+
+    let latest_after: FullScanReport =
+        serde_json::from_str(&fs::read_to_string(scans_dir.join("latest.json")).unwrap()).unwrap();
+    let newest_hist: FullScanReport = serde_json::from_str(
+        &fs::read_to_string(scans_dir.join("scan_20261219_000501.json")).unwrap(),
+    )
+    .unwrap();
+    let older_hist: FullScanReport = serde_json::from_str(
+        &fs::read_to_string(scans_dir.join("scan_20261218_230000.json")).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(latest_after.snapshot.findings.len(), 1);
+    assert_eq!(
+        latest_after.snapshot.findings[0].rule_code,
+        "NET_WEBRTC_LEAK"
+    );
+    assert_eq!(newest_hist.snapshot.findings.len(), 1);
+    assert_eq!(
+        newest_hist.snapshot.findings[0].rule_code,
+        "NET_WEBRTC_LEAK"
+    );
+    // 历史文件的非 WebRTC 字段必须保持原样
+    assert_eq!(newest_hist.egress_lookup_links[0].id, "orig");
+    assert_eq!(latest_after.egress_lookup_links[0].id, "mutated-in-latest");
+    assert!(older_hist.snapshot.findings.is_empty());
+
+    // 3. 单独网络刷新：更新 latest.json（带新 refresh_id），绝不修改历史归档
+    let hist_before_refresh =
+        fs::read_to_string(scans_dir.join("scan_20261219_000501.json")).unwrap();
+    let refreshed_links = vec![envpulse_core::model::ExternalLookupLink {
+        id: "refreshed".to_string(),
+        name: "Refreshed".to_string(),
+        url: "https://example.com/refreshed".to_string(),
+    }];
+    let merged_stale = merge_network_refresh_into_latest_in(
+        &scans_dir,
+        &NetworkRefreshMerge {
+            expected_scan_id: "scan-other",
+            expected_host_fp: "host-a",
+            refresh_id: "refresh-stale",
+            network: &base_report.snapshot.network,
+            egress_lookup_links: &refreshed_links,
+            net_findings: &[],
+            readiness_report: None,
+            readiness_findings: None,
+            offline_mode: false,
+        },
+    )
+    .unwrap();
+    assert!(!merged_stale);
+
+    let merged_cross_host = merge_network_refresh_into_latest_in(
+        &scans_dir,
+        &NetworkRefreshMerge {
+            expected_scan_id: "scan-full-1",
+            expected_host_fp: "host-b",
+            refresh_id: "refresh-cross",
+            network: &base_report.snapshot.network,
+            egress_lookup_links: &refreshed_links,
+            net_findings: &[],
+            readiness_report: None,
+            readiness_findings: None,
+            offline_mode: false,
+        },
+    )
+    .unwrap();
+    assert!(!merged_cross_host);
+
+    let merged_ok = merge_network_refresh_into_latest_in(
+        &scans_dir,
+        &NetworkRefreshMerge {
+            expected_scan_id: "scan-full-1",
+            expected_host_fp: "host-a",
+            refresh_id: "refresh-1",
+            network: &base_report.snapshot.network,
+            egress_lookup_links: &refreshed_links,
+            net_findings: &[],
+            readiness_report: None,
+            readiness_findings: None,
+            offline_mode: false,
+        },
+    )
+    .unwrap();
+    assert!(merged_ok);
+
+    // 单独刷新后，旧全扫 WebRTC 回调（refresh_id=None）不得覆盖新刷新的 latest
+    let safe_status = WebRtcLeakStatus::Safe {
+        srflx_ips: vec!["198.51.100.7".to_string()],
+    };
+    let (_, applied_stale_full_webrtc) =
+        patch_latest_scan_webrtc_bound_in(&scans_dir, &safe_status, &full_binding).unwrap();
+    assert!(!applied_stale_full_webrtc);
+
+    // 绑定 refresh-1 的 WebRTC 回调只写 latest，即使调用方误传 patch_history=true 也不得改历史
+    let refresh_binding = WebRtcPatchBinding {
+        expected_scan_id: "scan-full-1".to_string(),
+        expected_refresh_id: Some("refresh-1".to_string()),
+        expected_host_fingerprint: "host-a".to_string(),
+        patch_history: true,
+    };
+    let (_, applied_refresh_webrtc) =
+        patch_latest_scan_webrtc_bound_in(&scans_dir, &safe_status, &refresh_binding).unwrap();
+    assert!(applied_refresh_webrtc);
+
+    let hist_after_refresh =
+        fs::read_to_string(scans_dir.join("scan_20261219_000501.json")).unwrap();
+    assert_eq!(hist_after_refresh, hist_before_refresh);
+
+    // 4. 无绑定旧接口在已发生网络刷新后不得写入 latest.json 也不得触碰历史归档
+    let latest_before_unbound = fs::read_to_string(scans_dir.join("latest.json")).unwrap();
+    let _ = patch_latest_scan_webrtc_in(&scans_dir, &leak_status).unwrap();
+    let latest_after_unbound = fs::read_to_string(scans_dir.join("latest.json")).unwrap();
+    let hist_after_unbound =
+        fs::read_to_string(scans_dir.join("scan_20261219_000501.json")).unwrap();
+    assert_eq!(latest_after_unbound, latest_before_unbound);
+    assert_eq!(hist_after_unbound, hist_before_refresh);
 }

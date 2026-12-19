@@ -14,13 +14,23 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-ea580c?style=flat&logo=rust&logoColor=white)](#architecture)
 [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
 
-[Quick Start](#quick-start) · [CLI Probe](#cli-probe) · [Architecture](#architecture) · [Security](SECURITY.md) · [Agent Rules](AGENTS.md) · [Changelog](CHANGELOG.md)
+[Preview](#preview) · [Quick Start](#quick-start) · [CLI Probe](#cli-probe) · [Architecture](#architecture) · [Security](SECURITY.md) · [Agent Rules](AGENTS.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
 ---
 
 EnvPulse is a local environment diagnostics and asset management console for multi-Agent AI development workstations. The Windows desktop app (Tauri v2 + React/TypeScript) and read-only headless CLI (`envpulse`) share one Rust core and declarative `rules/*.toml`.
+
+## Preview
+
+| Overview | Network & Agent Egress |
+| :---: | :---: |
+| <img src="docs/assets/preview-overview.png" alt="EnvPulse Overview" width="100%" /> | <img src="docs/assets/preview-network.png" alt="EnvPulse Network Diagnostics" width="100%" /> |
+| **MCP / Skills Sync** | **Runtime Readiness Diagnostics** |
+| <img src="docs/assets/preview-mcp-skills.png" alt="EnvPulse MCP and Skills" width="100%" /> | <img src="docs/assets/preview-readiness.png" alt="EnvPulse Runtime Readiness" width="100%" /> |
+
+> Real Windows screenshots in **Light Mode** with built-in **Privacy Mask Mode** enabled (public IPv4 segments and user paths redacted automatically).
 
 ## Capabilities
 

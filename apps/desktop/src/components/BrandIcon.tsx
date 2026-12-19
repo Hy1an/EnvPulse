@@ -60,7 +60,6 @@ import {
   Network,
   Radar,
   Shield,
-  Sparkles,
   Terminal,
   TerminalSquare,
   Trees,
@@ -342,76 +341,73 @@ function normalizeBrandKey(rawId: string): string {
 }
 
 function renderLucideFallback(key: string, size: number): ReactNode {
-  const cls = "shrink-0";
+  const cls = "shrink-0 opacity-70";
   const st = { width: size, height: size };
 
   // 代理内核与分流客户端
-  if (key === "clash-verge" || key === "clash_nyanpasu") {
-    return <Waypoints style={st} className={`${cls} text-sky-400`} />;
-  }
-  if (key === "flclash") {
-    return <Waypoints style={st} className={`${cls} text-emerald-400`} />;
+  if (key === "clash-verge" || key === "clash_nyanpasu" || key === "flclash") {
+    return <Waypoints style={st} className={cls} />;
   }
   if (key === "mihomo" || key === "mihomo_party") {
-    return <Radar style={st} className={`${cls} text-cyan-400`} />;
+    return <Radar style={st} className={cls} />;
   }
   if (key === "v2rayn") {
-    return <Network style={st} className={`${cls} text-indigo-400`} />;
+    return <Network style={st} className={cls} />;
   }
   if (key === "sing_box") {
-    return <Shield style={st} className={`${cls} text-violet-400`} />;
+    return <Shield style={st} className={cls} />;
   }
 
   // 配置网关与中转切换器
   if (key === "cc_switch") {
-    return <ArrowLeftRight style={st} className={`${cls} text-sky-400`} />;
+    return <ArrowLeftRight style={st} className={cls} />;
   }
   if (key === "t3_code") {
-    return <TerminalSquare style={st} className={`${cls} text-emerald-400`} />;
+    return <TerminalSquare style={st} className={cls} />;
   }
   if (key === "vscode") {
-    return <Code2 style={st} className={`${cls} text-sky-500`} />;
+    return <Code2 style={st} className={cls} />;
   }
 
   // 共享技能库与工作流
   if (key === "shared_agents_skills" || key === "custom_dir") {
-    return <FolderGit2 style={st} className={`${cls} text-amber-400`} />;
+    return <FolderGit2 style={st} className={cls} />;
   }
   if (key === "iflow") {
-    return <Workflow style={st} className={`${cls} text-indigo-400`} />;
+    return <Workflow style={st} className={cls} />;
   }
   if (key === "chatbox" || key === "jan" || key === "anythingllm") {
-    return <MessageSquare style={st} className={`${cls} text-violet-400`} />;
+    return <MessageSquare style={st} className={cls} />;
   }
   if (key === "pi" || key === "omp" || key === "crush" || key === "droid" || key === "omo") {
-    return <Bot style={st} className={`${cls} text-emerald-400`} />;
+    return <Bot style={st} className={cls} />;
   }
   if (key === "fnm") {
-    return <Zap style={st} className={`${cls} text-amber-400`} />;
+    return <Zap style={st} className={cls} />;
   }
   if (key === "volta" || key === "mise") {
-    return <Layers style={st} className={`${cls} text-amber-400`} />;
+    return <Layers style={st} className={cls} />;
   }
   if (key === "atomcode") {
-    return <Atom style={st} className={`${cls} text-cyan-400`} />;
+    return <Atom style={st} className={cls} />;
   }
   if (key === "open_code_review") {
-    return <GitPullRequest style={st} className={`${cls} text-emerald-400`} />;
+    return <GitPullRequest style={st} className={cls} />;
   }
   if (key === "openhanako") {
-    return <Flower2 style={st} className={`${cls} text-pink-400`} />;
+    return <Flower2 style={st} className={cls} />;
   }
   if (key === "kigi") {
-    return <Trees style={st} className={`${cls} text-emerald-400`} />;
+    return <Trees style={st} className={cls} />;
   }
   if (key === "bub") {
-    return <MessageCircle style={st} className={`${cls} text-sky-400`} />;
+    return <MessageCircle style={st} className={cls} />;
   }
   if (key === "oi") {
-    return <Terminal style={st} className={`${cls} text-indigo-400`} />;
+    return <Terminal style={st} className={cls} />;
   }
   if (key === "mothx") {
-    return <Bug style={st} className={`${cls} text-violet-400`} />;
+    return <Bug style={st} className={cls} />;
   }
   if (
     [
@@ -421,17 +417,17 @@ function renderLucideFallback(key: string, size: number): ReactNode {
       "openchamber",
     ].includes(key)
   ) {
-    return <Sparkles style={st} className={`${cls} text-sky-400`} />;
+    return <Cpu style={st} className={cls} />;
   }
 
   if (key.includes("proxy") || key.includes("clash") || key.includes("vpn")) {
-    return <Waypoints style={st} className={`${cls} text-sky-400`} />;
+    return <Waypoints style={st} className={cls} />;
   }
   if (key.includes("sdk") || key.includes("env")) {
-    return <Cpu style={st} className={`${cls} text-zinc-400`} />;
+    return <Cpu style={st} className={cls} />;
   }
   if (key.includes("mcp") || key.includes("skill")) {
-    return <Boxes style={st} className={`${cls} text-amber-400`} />;
+    return <Boxes style={st} className={cls} />;
   }
   return <Wrench style={st} className={`${cls} text-zinc-400`} />;
 }

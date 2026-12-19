@@ -97,6 +97,11 @@ fn is_loopback_proxy_target(proxy: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
+/// `probe_local_ports` 仅探测 `127.0.0.1:<port>`，不得据此确认 `127.0.0.2` / `[::1]` / `0.0.0.0` 等地址的端口状态。
+fn is_probed_local_proxy_target(proxy: &str) -> bool {
+    extract_host_only(proxy) == "127.0.0.1"
+}
+
 fn extract_port_from_proxy_str(proxy: &str) -> Option<u16> {
     let trimmed = proxy.trim();
     if trimmed.contains("://") {
@@ -417,9 +422,12 @@ async fn probe_single_endpoint(
                     if let Ok(Ok(warm_resp)) =
                         timeout(Duration::from_millis(800), client.head(&ep.url).send()).await
                     {
+                        let warm_code = warm_resp.status().as_u16();
+                        let warm_ok = ep.reachable_statuses.contains(&warm_code)
+                            || warm_resp.status().is_success();
                         let _ = warm_resp.bytes().await;
                         let warm_ms = warm_start.elapsed().as_millis() as u64;
-                        if warm_ms > 0 && warm_ms < latency_ms {
+                        if warm_ok && warm_ms > 0 && warm_ms < latency_ms {
                             latency_ms = warm_ms;
                         }
                     }
@@ -491,9 +499,43 @@ pub async fn prepare_local_proxy_check(
     overrides: &NetworkScanOverrides,
 ) -> PreparedProxyContext {
     let sys_proxy = platform.read_system_proxy().unwrap_or_default();
-    let tun_detected = platform
+    let mut tun_detected = platform
         .detect_tun_interface_with_keywords(&rules.local_proxy.tun_interface_keywords)
         .unwrap_or(false);
+
+    // 若活跃 Clash/Mihomo 控制器明确声明 tun.enable == false，且无第三方 VPN / 代理虚拟网卡在线，则排除误判
+    if tun_detected {
+        let non_clash_keywords: Vec<String> = rules
+            .local_proxy
+            .tun_interface_keywords
+            .iter()
+            .map(|k| k.to_ascii_lowercase())
+            .filter(|k| {
+                !matches!(
+                    k.as_str(),
+                    "clash" | "flclash" | "mihomo" | "meta tunnel" | "wintun" | "utun"
+                )
+            })
+            .chain(
+                ["openvpn", "zerotier", "proton"]
+                    .into_iter()
+                    .map(str::to_string),
+            )
+            .collect();
+        let non_clash_vpn_up = platform.network_interface_names().into_iter().any(|name| {
+            let l = name.to_ascii_lowercase();
+            non_clash_keywords.iter().any(|kw| l.contains(kw))
+        });
+        if !non_clash_vpn_up {
+            if let Ok(Some((eng, _))) =
+                tokio::task::spawn_blocking(load_active_clash_engine_with_control).await
+            {
+                if eng.tun_enabled == Some(false) {
+                    tun_detected = false;
+                }
+            }
+        }
+    }
 
     let mut candidate_ports = rules.local_proxy.common_ports.clone();
     if let Some(custom_port) = overrides.custom_proxy_port {
@@ -840,7 +882,7 @@ pub fn finalize_network_report(
 
     if local_check.system_proxy_enabled && !local_check.tun_detected {
         if let Some(ref srv) = local_check.system_proxy_server {
-            if is_loopback_proxy_target(srv) {
+            if is_probed_local_proxy_target(srv) {
                 if let Some(cfg_port) = extract_port_from_proxy_str(srv) {
                     if !local_check.active_local_ports.contains(&cfg_port) {
                         let alive_text = if local_check.active_local_ports.is_empty() {

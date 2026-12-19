@@ -1,13 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use envpulse_core::doctor::redact::{
-    redact_public_ip, redact_text_with_public_ips,
-};
+use envpulse_core::doctor::redact::{redact_public_ip, redact_text_with_public_ips};
 use envpulse_core::model::{CanonicalMcpSpec, CanonicalMcpTransport};
 use envpulse_core::platform::current_platform;
-use envpulse_core::repair::mcp_codec::{
-    read_mcp_spec, remove_mcp, upsert_mcp, McpDialect,
-};
+use envpulse_core::repair::mcp_codec::{read_mcp_spec, remove_mcp, upsert_mcp, McpDialect};
 use envpulse_core::scanner::cache::{measure_dirs_bytes_cached, DirMeasureCache};
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,13 +11,29 @@ use tempfile::TempDir;
 
 #[test]
 fn redaction_masks_public_ip_after_colon_and_mapped_v6_but_keeps_mapped_loopback() {
-    let sample = "host:203.0.113.42 mapped=::ffff:203.0.113.42 loop=::ffff:127.0.0.1 中文=203.0.113.42";
+    let sample =
+        "host:203.0.113.42 mapped=::ffff:203.0.113.42 loop=::ffff:127.0.0.1 中文=203.0.113.42";
     let masked = redact_text_with_public_ips(sample);
-    assert!(!masked.contains("203.0.113.42"), "plain public IPv4 leaked: {masked}");
-    assert!(masked.contains("host:203.0.113.***"), "colon-prefixed public IPv4 not masked: {masked}");
-    assert!(masked.contains("::ffff:203.0.113.***"), "mapped public IPv6 not masked: {masked}");
-    assert!(masked.contains("::ffff:127.0.0.1"), "mapped loopback must remain intact: {masked}");
-    assert!(masked.contains("中文=203.0.113.***"), "unicode prefix broke IPv4 tokenization: {masked}");
+    assert!(
+        !masked.contains("203.0.113.42"),
+        "plain public IPv4 leaked: {masked}"
+    );
+    assert!(
+        masked.contains("host:203.0.113.***"),
+        "colon-prefixed public IPv4 not masked: {masked}"
+    );
+    assert!(
+        masked.contains("::ffff:203.0.113.***"),
+        "mapped public IPv6 not masked: {masked}"
+    );
+    assert!(
+        masked.contains("::ffff:127.0.0.1"),
+        "mapped loopback must remain intact: {masked}"
+    );
+    assert!(
+        masked.contains("中文=203.0.113.***"),
+        "unicode prefix broke IPv4 tokenization: {masked}"
+    );
     assert_eq!(redact_public_ip("::ffff:127.0.0.1"), "::ffff:127.0.0.1");
 }
 
@@ -46,18 +58,10 @@ fn cached_dir_measure_normalizes_aliases_and_prunes_nested_roots() {
     assert_eq!(stats, (350, 2));
 
     // Semantically identical alias and canonical path must share the same cache key.
-    let via_alias = measure_dirs_bytes_cached(
-        std::slice::from_ref(&alias),
-        false,
-        plat.as_ref(),
-        &cache,
-    );
-    let via_child = measure_dirs_bytes_cached(
-        std::slice::from_ref(&child),
-        false,
-        plat.as_ref(),
-        &cache,
-    );
+    let via_alias =
+        measure_dirs_bytes_cached(std::slice::from_ref(&alias), false, plat.as_ref(), &cache);
+    let via_child =
+        measure_dirs_bytes_cached(std::slice::from_ref(&child), false, plat.as_ref(), &cache);
     assert_eq!(via_alias, (250, 1));
     assert_eq!(via_child, via_alias);
 }
@@ -84,7 +88,10 @@ fn opencode_mixed_legacy_and_new_mcp_containers_update_without_stale_duplicate()
     };
     let updated = upsert_mcp(McpDialect::OpenCodeJsonc, mixed, &spec).unwrap();
     assert!(updated.contains("// keep this comment"));
-    assert!(updated.contains("newcmd"), "legacy entry was not updated in place: {updated}");
+    assert!(
+        updated.contains("newcmd"),
+        "legacy entry was not updated in place: {updated}"
+    );
     assert_eq!(
         updated.matches("\"srv1\"").count(),
         1,

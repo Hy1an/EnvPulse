@@ -20,6 +20,16 @@ fn normalize_dir_key(raw: &str) -> String {
     }
 }
 
+fn is_windowsapps_zero_byte_stub(path: &std::path::Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if !lower.contains("\\microsoft\\windowsapps\\") && !lower.contains("/microsoft/windowsapps/") {
+        return false;
+    }
+    std::fs::metadata(path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(false)
+}
+
 fn scan_command_shadows(shell_entries: &[String]) -> Vec<CommandShadow> {
     use rayon::prelude::*;
     let exts: Vec<String> = if cfg!(windows) {
@@ -82,6 +92,11 @@ fn scan_command_shadows(shell_entries: &[String]) -> Vec<CommandShadow> {
     for (_, found) in ordered_hits {
         for (cmd, best_path) in found {
             let list = hits_by_cmd.entry(cmd).or_default();
+            // 仅当 0 字节 Windows Store 空壳别名排在真实可执行文件之后时跳过，避免误报多版本遮蔽；
+            // 若它排在首位（active: true）则确实会劫持命令，必须保留告警。
+            if !list.is_empty() && is_windowsapps_zero_byte_stub(&best_path) {
+                continue;
+            }
             list.push(CommandHit {
                 active: list.is_empty(),
                 path: best_path,

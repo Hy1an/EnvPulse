@@ -5,52 +5,48 @@ import * as Switch from "@radix-ui/react-switch";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 
-export type BadgeTone = "ok" | "warn" | "danger" | "info" | "violet" | "neutral";
+export type BadgeTone = "ok" | "warn" | "danger" | "info" | "neutral";
 
 export function badgeToneCls(tone: BadgeTone, isDark: boolean): string {
   switch (tone) {
     case "ok":
       return isDark
-        ? "bg-emerald-400/15 text-emerald-300"
-        : "bg-emerald-100 text-emerald-800";
+        ? "bg-[#30CCA4]/14 text-[#73DEC0]"
+        : "bg-[#1F9E78]/10 text-[#157558]";
     case "warn":
       return isDark
-        ? "bg-amber-400/15 text-amber-300"
-        : "bg-amber-100 text-amber-800";
+        ? "bg-amber-400/14 text-amber-200"
+        : "bg-amber-500/10 text-amber-800";
     case "danger":
       return isDark
-        ? "bg-red-400/15 text-red-300"
-        : "bg-red-100 text-red-800";
+        ? "bg-rose-400/14 text-rose-200"
+        : "bg-rose-500/10 text-rose-800";
     case "info":
       return isDark
-        ? "bg-sky-400/15 text-sky-300"
-        : "bg-sky-100 text-sky-800";
-    case "violet":
-      return isDark
-        ? "bg-violet-400/15 text-violet-300"
-        : "bg-violet-100 text-violet-800";
+        ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
+        : "bg-[#3A62C4]/10 text-[#2E50A6]";
     case "neutral":
       return isDark
-        ? "bg-white/[0.08] text-zinc-200"
-        : "bg-zinc-200/80 text-zinc-800";
+        ? "bg-white/[0.07] text-zinc-200"
+        : "bg-zinc-200/75 text-zinc-700";
   }
 }
 
 export function filterTabCls(active: boolean, isDark: boolean): string {
   if (active) {
     return isDark
-      ? "border-white/[0.16] bg-[#1A1A1F] text-zinc-100"
-      : "border-zinc-900/[0.18] bg-white text-zinc-950 shadow-2xs";
+      ? "border-white/[0.14] bg-[#1C2028] text-zinc-100"
+      : "border-zinc-300/90 bg-white text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]";
   }
   return isDark
-    ? "border-white/[0.07] bg-transparent text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-    : "border-zinc-200/80 bg-transparent text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900";
+    ? "border-white/[0.06] bg-transparent text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+    : "border-zinc-200/75 bg-transparent text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900";
 }
 
 export function iconBoxCls(isDark: boolean): string {
   return isDark
-    ? "border border-white/[0.08] bg-[#1A1A1F]"
-    : "border border-zinc-200/80 bg-zinc-50";
+    ? "border border-white/[0.07] bg-[#1C2028]"
+    : "border border-zinc-200/75 bg-[#F4F6F9]";
 }
 
 export function NoticeBanner({
@@ -67,19 +63,36 @@ export function NoticeBanner({
   const toneCls =
     tone === "ok"
       ? isDark
-        ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-300"
-        : "border-emerald-500/30 bg-emerald-50 text-emerald-800"
+        ? "border-white/[0.07] border-l-[#30CCA4] bg-[#30CCA4]/[0.08] text-[#B7F2E2]"
+        : "border-[#1F9E78]/20 border-l-[#1F9E78] bg-[#1F9E78]/[0.06] text-[#115E46]"
       : tone === "warn"
         ? isDark
-          ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
-          : "border-amber-500/30 bg-amber-50 text-amber-800"
+          ? "border-white/[0.07] border-l-amber-400 bg-amber-400/[0.08] text-amber-100"
+          : "border-amber-500/20 border-l-amber-600 bg-amber-500/[0.06] text-amber-900"
         : tone === "danger"
           ? isDark
-            ? "border-red-400/25 bg-red-400/10 text-red-300"
-            : "border-red-500/30 bg-red-50 text-red-800"
+            ? "border-white/[0.07] border-l-rose-400 bg-rose-400/[0.08] text-rose-100"
+            : "border-rose-500/20 border-l-rose-600 bg-rose-500/[0.06] text-rose-900"
           : isDark
-            ? "border-white/[0.1] bg-[#131316] text-zinc-200"
-            : "border-zinc-200 bg-white text-zinc-800";
+            ? "border-white/[0.08] border-l-zinc-400 bg-[#15181E] text-zinc-200"
+            : "border-zinc-200/80 border-l-zinc-500 bg-white text-zinc-800";
+
+  const iconTone =
+    tone === "ok"
+      ? isDark
+        ? "text-[#42E0B3]"
+        : "text-[#1F9E78]"
+      : tone === "warn"
+        ? isDark
+          ? "text-amber-300"
+          : "text-amber-600"
+        : tone === "danger"
+          ? isDark
+            ? "text-rose-300"
+            : "text-rose-600"
+          : isDark
+            ? "text-zinc-400"
+            : "text-zinc-500";
 
   const Icon =
     tone === "ok"
@@ -90,10 +103,10 @@ export function NoticeBanner({
 
   return (
     <div
-      className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${toneCls}`}
+      className={`flex items-start justify-between gap-3 rounded-xl border border-l-[3px] px-4 py-3 text-xs ${toneCls}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
         <div className="min-w-0 flex-1 break-all leading-relaxed">
           {children}
         </div>
@@ -103,7 +116,7 @@ export function NoticeBanner({
           type="button"
           onClick={onClose}
           title="关闭提示"
-          className="shrink-0 rounded p-0.5 opacity-75 transition hover:bg-black/10 hover:opacity-100"
+          className="shrink-0 rounded p-0.5 opacity-70 transition hover:bg-black/10 hover:opacity-100"
         >
           <X className="h-4 w-4" />
         </button>
@@ -156,9 +169,19 @@ export function StatusRing({
     );
   }
 
-  const ratio = blockers > 0 ? 0.55 : warnings > 0 ? 0.8 : 1.0;
+  const ratio = blockers > 0 ? 0.58 : warnings > 0 ? 0.82 : 1.0;
   const strokeColor =
-    blockers > 0 ? "#F87171" : warnings > 0 ? "#FBBF24" : "#34D399";
+    blockers > 0
+      ? isDark
+        ? "#F07178"
+        : "#DC3545"
+      : warnings > 0
+        ? isDark
+          ? "#EAB34B"
+          : "#D97706"
+        : isDark
+          ? "#34D4A7"
+          : "#1F9E78";
 
   return (
     <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
@@ -169,7 +192,7 @@ export function StatusRing({
           r={r}
           fill="none"
           stroke={trackStroke}
-          strokeWidth={3}
+          strokeWidth={3.25}
         />
         <circle
           cx={size / 2}
@@ -177,7 +200,7 @@ export function StatusRing({
           r={r}
           fill="none"
           stroke={strokeColor}
-          strokeWidth={3}
+          strokeWidth={3.25}
           strokeLinecap="round"
           strokeDasharray={`${c * ratio} ${c}`}
         />
@@ -212,14 +235,30 @@ export function TopologyDiagram({
   const toneColor = (t: "ok" | "warn" | "danger" | "muted") => {
     switch (t) {
       case "ok":
-        return isDark ? "#34D399" : "#059669";
+        return isDark ? "#34D4A7" : "#1F9E78";
       case "warn":
-        return isDark ? "#FBBF24" : "#D97706";
+        return isDark ? "#EAB34B" : "#D97706";
       case "danger":
-        return isDark ? "#F87171" : "#DC2626";
+        return isDark ? "#F07178" : "#DC3545";
       case "muted":
-        return isDark ? "#71717A" : "#A1A1AA";
+        return isDark ? "#71717A" : "#9CA3AF";
     }
+  };
+
+  const nodeBoxCls = (t: "ok" | "warn" | "danger" | "muted") => {
+    if (t === "danger") {
+      return isDark
+        ? "border-rose-400/25 bg-rose-400/[0.06]"
+        : "border-rose-500/25 bg-rose-500/[0.04]";
+    }
+    if (t === "warn") {
+      return isDark
+        ? "border-amber-400/22 bg-amber-400/[0.05]"
+        : "border-amber-500/22 bg-amber-500/[0.04]";
+    }
+    return isDark
+      ? "border-white/[0.06] bg-[#1C2028]"
+      : "border-zinc-200/75 bg-[#F4F6F9]";
   };
 
   return (
@@ -227,23 +266,23 @@ export function TopologyDiagram({
       {nodes.map((node, idx) => (
         <React.Fragment key={node.title + idx}>
           <div
-            className={`min-w-0 flex-1 rounded-lg px-3 py-2.5 ${
-              isDark ? "bg-[#1A1A1F]" : "bg-zinc-100"
-            }`}
+            className={`min-w-0 flex-1 rounded-lg border px-3 py-2.5 transition-colors ${nodeBoxCls(
+              node.tone,
+            )}`}
           >
             <div className="flex items-center gap-2">
               <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: toneColor(node.tone) }}
               />
-              <span className="truncate text-[13.5px] font-semibold">
+              <span className="truncate text-sm font-semibold tracking-[-0.01em]">
                 {node.title}
               </span>
             </div>
             <div
               className={`mt-1 truncate text-xs tabular-nums ${
                 node.monoSubtitle ? "font-mono" : ""
-              } ${isDark ? "text-zinc-300" : "text-zinc-600"}`}
+              } ${isDark ? "text-zinc-400" : "text-zinc-600"}`}
               title={node.subtitle}
             >
               {node.subtitle}
@@ -252,19 +291,26 @@ export function TopologyDiagram({
 
           {idx < links.length && (
             <svg className="h-5 w-8 shrink-0" viewBox="0 0 32 20" fill="none">
+              <circle
+                cx="3.5"
+                cy="10"
+                r="2"
+                fill={toneColor(links[idx].tone)}
+                fillOpacity="0.65"
+              />
               <line
-                x1="2"
+                x1="6"
                 y1="10"
                 x2="26"
                 y2="10"
                 stroke={toneColor(links[idx].tone)}
-                strokeWidth="1.75"
+                strokeWidth="1.6"
                 strokeDasharray={links[idx].solid ? undefined : "3 3"}
               />
               <path
-                d="M22 6L27 10L22 14"
+                d="M22.5 6.5L27 10L22.5 13.5"
                 stroke={toneColor(links[idx].tone)}
-                strokeWidth="1.75"
+                strokeWidth="1.6"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -297,8 +343,8 @@ export function SegmentedBar({
 
   return (
     <div
-      className={`flex w-full overflow-hidden rounded-full ${heightClass} ${
-        isDark ? "bg-[#1A1A1F]" : "bg-zinc-200/70"
+      className={`flex w-full gap-[1.5px] overflow-hidden rounded-full ${heightClass} ${
+        isDark ? "bg-[#1C2028]" : "bg-zinc-200/70"
       }`}
     >
       {total > 0 &&
@@ -313,15 +359,9 @@ export function SegmentedBar({
                 flexBasis: 0,
                 minWidth: "4px",
                 backgroundColor: seg.color,
-                opacity: dimmed ? 0.3 : 1,
+                opacity: dimmed ? 0.28 : 1,
               }}
-              className={`transition-opacity ${
-                i > 0
-                  ? isDark
-                    ? "border-l border-white/10"
-                    : "border-l border-black/10"
-                  : ""
-              }`}
+              className="transition-opacity duration-150 first:rounded-l-full last:rounded-r-full"
             />
           );
         })}
@@ -341,14 +381,14 @@ export function DonutStorageChart({
   isDark: boolean;
 }) {
   const size = 128;
-  const strokeWidth = 14;
+  const strokeWidth = 13;
   const r = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * r;
   const total = Math.max(
     1,
     segments.reduce((acc, s) => acc + Math.max(0, s.value), 0),
   );
-  const trackStroke = isDark ? "rgba(255,255,255,0.06)" : "rgba(9,9,11,0.07)";
+  const trackStroke = isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.06)";
 
   let offset = 0;
 
@@ -370,7 +410,7 @@ export function DonutStorageChart({
             const curOffset = offset;
             offset += len;
             const dashLen =
-              activeSegments.length === 1 ? len : Math.max(2, len - 2);
+              activeSegments.length === 1 ? len : Math.max(2.5, len - 2.5);
             return (
               <circle
                 key={i}
@@ -388,11 +428,11 @@ export function DonutStorageChart({
         })()}
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <div className="text-[15px] font-semibold tabular-nums">
+        <div className="text-[15px] font-semibold tracking-[-0.02em] tabular-nums">
           {centerValue}
         </div>
         <div
-          className={`text-[10px] ${
+          className={`mt-0.5 text-[12px] ${
             isDark ? "text-zinc-400" : "text-zinc-500"
           }`}
         >
@@ -416,27 +456,19 @@ export function ToggleSwitch({
     <Switch.Root
       checked={checked}
       onCheckedChange={() => onChange()}
-      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#5A84EB]/60 ${
         checked
           ? isDark
-            ? "bg-zinc-100"
-            : "bg-zinc-900"
+            ? "bg-[#30CCA4]"
+            : "bg-[#1F9E78]"
           : isDark
             ? "bg-white/[0.12]"
             : "bg-zinc-300"
       }`}
     >
       <Switch.Thumb
-        className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+        className={`block h-3.5 w-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.25)] transition-transform ${
           checked ? "translate-x-4.5" : "translate-x-0.5"
-        } ${
-          checked
-            ? isDark
-              ? "bg-zinc-950"
-              : "bg-white"
-            : isDark
-              ? "bg-zinc-300"
-              : "bg-white"
         }`}
       />
     </Switch.Root>
@@ -459,13 +491,13 @@ export function AppModal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[1px]" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className={`fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border shadow-2xl outline-none ${maxWidthClass} ${
+          className={`fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border outline-none ${maxWidthClass} ${
             isDark
-              ? "border-white/[0.14] bg-[#131316] text-zinc-100"
-              : "border-zinc-300 bg-white text-zinc-950"
+              ? "border-white/[0.10] bg-[#15181E] text-zinc-100 shadow-[0_24px_48px_-12px_rgba(0,0,0,0.55)]"
+              : "border-zinc-200/90 bg-white text-zinc-950 shadow-[0_20px_44px_-12px_rgba(15,23,42,0.22)]"
           }`}
         >
           <Dialog.Title className="sr-only">EnvPulse 对话框</Dialog.Title>
@@ -493,15 +525,15 @@ export function AppTooltip({
       <Tooltip.Portal>
         <Tooltip.Content
           sideOffset={6}
-          className={`z-50 max-w-sm rounded-lg border px-3 py-2 text-xs leading-relaxed shadow-lg whitespace-pre-line ${
+          className={`z-50 max-w-sm rounded-lg border px-3 py-2 text-xs leading-relaxed whitespace-pre-line ${
             isDark
-              ? "border-white/[0.12] bg-[#1A1A1F] text-zinc-100"
-              : "border-zinc-200 bg-white text-zinc-800"
+              ? "border-white/[0.10] bg-[#1C2028] text-zinc-100 shadow-[0_10px_24px_-6px_rgba(0,0,0,0.5)]"
+              : "border-zinc-200/90 bg-white text-zinc-800 shadow-[0_8px_20px_-4px_rgba(15,23,42,0.14)]"
           }`}
         >
           {content}
           <Tooltip.Arrow
-            className={isDark ? "fill-[#1A1A1F]" : "fill-white"}
+            className={isDark ? "fill-[#1C2028]" : "fill-white"}
             width={10}
             height={5}
           />

@@ -264,7 +264,7 @@ fn scan_dsh_plugins(
 
         // 2. 先解析 cordis.patch.yml，以便将禁用状态精准回写到 Bundle 条目并补齐独立 Patch 条目
         let mut patch_assets: Vec<PluginAsset> = Vec::new();
-        let mut disabled_in_patch: HashSet<String> = HashSet::new();
+        let mut patch_enabled_by_key: HashMap<String, bool> = HashMap::new();
         if let Ok(raw_patch) = fs::read_to_string(&patch_path) {
             let clean_patch = raw_patch.strip_prefix('\u{feff}').unwrap_or(&raw_patch);
             match serde_yml::from_str::<serde_yml::Value>(clean_patch) {
@@ -279,12 +279,10 @@ fn scan_dsh_plugins(
                                     &format!("insert:{idx}:{sub_idx}"),
                                     ins_item,
                                 ) {
-                                    if !asset.enabled {
-                                        if let Some(ref tk) = asset.toggle_key {
-                                            disabled_in_patch.insert(tk.clone());
-                                        }
-                                        disabled_in_patch.insert(asset.name.clone());
+                                    if let Some(ref tk) = asset.toggle_key {
+                                        patch_enabled_by_key.insert(tk.clone(), asset.enabled);
                                     }
+                                    patch_enabled_by_key.insert(asset.name.clone(), asset.enabled);
                                     patch_assets.push(asset);
                                 }
                             }
@@ -296,12 +294,10 @@ fn scan_dsh_plugins(
                             &format!("patch:{idx}"),
                             item,
                         ) {
-                            if !asset.enabled {
-                                if let Some(ref tk) = asset.toggle_key {
-                                    disabled_in_patch.insert(tk.clone());
-                                }
-                                disabled_in_patch.insert(asset.name.clone());
+                            if let Some(ref tk) = asset.toggle_key {
+                                patch_enabled_by_key.insert(tk.clone(), asset.enabled);
                             }
+                            patch_enabled_by_key.insert(asset.name.clone(), asset.enabled);
                             patch_assets.push(asset);
                         }
                     }
@@ -331,17 +327,21 @@ fn scan_dsh_plugins(
             }
         }
 
-        // 同步 Bundle 状态：若 patch 中明确 disabled 对应名称或 id，将 Bundle 标为 enabled = false 防止自相矛盾
+        // 同步 Bundle 状态：按 patch 顺序最后一条状态生效（避免先禁用后启用仍显示禁用）
         let bundle_prefix = format!("dsh:{profile_name}:bundle:");
         for plugin in out_plugins.iter_mut() {
             if plugin.id.starts_with(&bundle_prefix) {
                 let short = plugin.name.rsplit('/').next().unwrap_or(&plugin.name);
-                if disabled_in_patch.contains(&plugin.name) || disabled_in_patch.contains(short) {
-                    plugin.enabled = false;
+                if let Some(&en) = patch_enabled_by_key
+                    .get(&plugin.name)
+                    .or_else(|| patch_enabled_by_key.get(short))
+                {
+                    plugin.enabled = en;
                 }
             }
         }
 
+        let mut patch_index_by_id: HashMap<String, usize> = HashMap::new();
         for asset in patch_assets {
             let short = asset.name.rsplit('/').next().unwrap_or(&asset.name);
             let matches_bundle = seen_names.contains(&asset.name)
@@ -355,9 +355,41 @@ fn scan_dsh_plugins(
             if matches_bundle {
                 // 若只是补充配置或同步禁用已列出的 Bundle 且无语法/路径告警，避免重复条目刷屏
                 if asset.health != PluginHealth::Healthy {
-                    out_plugins.push(asset);
+                    if let Some(&existing_idx) = patch_index_by_id.get(&asset.id) {
+                        let existing = &mut out_plugins[existing_idx];
+                        existing.enabled = asset.enabled;
+                        for d in asset.diagnostics {
+                            if !existing.diagnostics.contains(&d) {
+                                existing.diagnostics.push(d);
+                            }
+                        }
+                        if existing.health == PluginHealth::Healthy {
+                            existing.health = asset.health;
+                        }
+                    } else {
+                        patch_index_by_id.insert(asset.id.clone(), out_plugins.len());
+                        out_plugins.push(asset);
+                    }
+                }
+            } else if let Some(&existing_idx) = patch_index_by_id.get(&asset.id) {
+                // 同 id 出现多条 patch（如先配置 name 再单独 disabled: false），合并为单一有效条目
+                let existing = &mut out_plugins[existing_idx];
+                existing.enabled = asset.enabled;
+                if existing.name == existing.toggle_key.clone().unwrap_or_default()
+                    && asset.name != existing.name
+                {
+                    existing.name = asset.name;
+                }
+                if asset.health != PluginHealth::Healthy {
+                    existing.health = asset.health;
+                }
+                for d in asset.diagnostics {
+                    if !existing.diagnostics.contains(&d) {
+                        existing.diagnostics.push(d);
+                    }
                 }
             } else {
+                patch_index_by_id.insert(asset.id.clone(), out_plugins.len());
                 out_plugins.push(asset);
             }
         }
@@ -417,6 +449,7 @@ fn parse_dsh_patch_entry(
         }
     }
 
+    let has_id = id_str.is_some();
     let stable_id = id_str.unwrap_or_else(|| display.clone());
     Some(PluginAsset {
         id: format!("dsh:{profile_name}:patch:{stable_id}"),
@@ -430,31 +463,55 @@ fn parse_dsh_patch_entry(
         disk_bytes: 0,
         health,
         diagnostics,
-        can_toggle: true,
+        can_toggle: has_id,
         can_trash: false,
-        toggle_key: Some(stable_id),
+        toggle_key: if has_id { Some(stable_id) } else { None },
     })
 }
 
 fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginAsset>) {
     let pi_dir = pi_agent_dir();
+    let cwd = std::env::current_dir().ok();
+    scan_pi_plugins_in(&pi_dir, cwd.as_deref(), platform, out_plugins);
+}
+
+pub fn scan_pi_plugins_in(
+    pi_dir: &Path,
+    project_cwd: Option<&Path>,
+    platform: &dyn PlatformAdapter,
+    out_plugins: &mut Vec<PluginAsset>,
+) {
     let settings_path = pi_dir.join("settings.json");
 
-    let mut disabled_set: HashSet<String> = HashSet::new();
+    let mut extension_entries: Vec<String> = Vec::new();
+    let mut extensions_is_invalid_type = false;
     let mut declared_packages: Vec<String> = Vec::new();
     if let Ok(raw) = fs::read_to_string(&settings_path) {
-        if let Ok(Some(json)) = jsonc_parser::parse_to_serde_value(&raw, &Default::default()) {
-            if let Some(arr) = json.get("disabledExtensions").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        disabled_set.insert(s.to_string());
-                    }
-                }
-            }
-            for key in ["extensions", "packages"] {
-                if let Some(arr) = json.get(key).and_then(|v| v.as_array()) {
+        let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        if let Ok(Some(json)) = jsonc_parser::parse_to_serde_value(clean, &Default::default()) {
+            match json.get("extensions") {
+                None => {}
+                Some(serde_json::Value::Array(arr)) => {
                     for item in arr {
                         if let Some(s) = item.as_str() {
+                            extension_entries.push(s.to_string());
+                            // +/-/! 规则属于过滤表达式，绝不能误报为独立插件
+                            if !s.starts_with('!') && !s.starts_with('+') && !s.starts_with('-') {
+                                declared_packages.push(s.to_string());
+                            }
+                        } else {
+                            extensions_is_invalid_type = true;
+                        }
+                    }
+                }
+                Some(_) => {
+                    extensions_is_invalid_type = true;
+                }
+            }
+            if let Some(arr) = json.get("packages").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if !s.starts_with('!') && !s.starts_with('+') && !s.starts_with('-') {
                             declared_packages.push(s.to_string());
                         }
                     }
@@ -464,7 +521,7 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
     }
 
     let mut ext_roots: Vec<(&str, PathBuf)> = vec![("global", pi_dir.join("extensions"))];
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Some(cwd) = project_cwd {
         let proj_ext = cwd.join(".pi").join("extensions");
         if proj_ext.is_dir() && proj_ext != ext_roots[0].1 {
             ext_roots.push(("project", proj_ext));
@@ -472,6 +529,8 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
     }
 
     let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_norm_rels: HashSet<String> = HashSet::new();
+    let mut seen_norm_abs: HashSet<String> = HashSet::new();
     for (scope, ext_dir) in ext_roots {
         let Ok(rd) = fs::read_dir(&ext_dir) else {
             continue;
@@ -485,11 +544,10 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
                 continue;
             }
 
-            let is_file_ext = path.is_file()
-                && path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e == "ts" || e == "js" || e == "mjs");
+            let ext_str = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let is_ts_or_js = path.is_file() && (ext_str == "ts" || ext_str == "js");
+            let is_mjs = path.is_file() && ext_str == "mjs";
+            let is_file_ext = is_ts_or_js || is_mjs;
             let is_dir_ext = path.is_dir();
             if !is_file_ext && !is_dir_ext {
                 continue;
@@ -505,6 +563,18 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
             seen_names.insert(ext_name.clone());
             seen_names.insert(fname.clone());
 
+            let rel_key = format!("extensions/{fname}");
+            if scope == "global" {
+                seen_norm_rels.insert(crate::repair::plugin_fixer::normalize_pi_exact_pattern(
+                    &rel_key,
+                ));
+                let p_str = path.to_string_lossy();
+                let p_stripped = p_str.strip_prefix(r"\\?\").unwrap_or(&p_str);
+                seen_norm_abs.insert(crate::repair::plugin_fixer::normalize_pi_exact_pattern(
+                    p_stripped,
+                ));
+            }
+
             let mut health = PluginHealth::Healthy;
             let mut diags = Vec::new();
             if is_dir_ext {
@@ -517,7 +587,35 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
                 }
             }
 
-            let enabled = !disabled_set.contains(&ext_name) && !disabled_set.contains(&fname);
+            let (enabled, can_toggle, toggle_key) = if scope == "global" && is_ts_or_js {
+                if extensions_is_invalid_type {
+                    diags.push(
+                        "settings.json 的 extensions 字段格式异常，已保守设为只读".to_string(),
+                    );
+                    (true, false, None)
+                } else {
+                    let st = crate::repair::plugin_fixer::evaluate_pi_global_extension_state(
+                        &extension_entries,
+                        &rel_key,
+                        Some(&path),
+                    );
+                    if let Some(reason) = st.reason {
+                        diags.push(reason);
+                    }
+                    let tk = if st.can_toggle { Some(rel_key) } else { None };
+                    (st.enabled, st.can_toggle, tk)
+                }
+            } else if scope == "project" {
+                diags.push("项目级 Pi 扩展暂仅只读（不会误写全局 settings.json）".to_string());
+                (true, false, None)
+            } else if is_mjs {
+                diags.push("Pi 1.10.0 仅自动发现 .ts/.js 单文件扩展，.mjs 暂仅只读".to_string());
+                (true, false, None)
+            } else {
+                diags.push("目录型 Pi 扩展暂仅只读".to_string());
+                (true, false, None)
+            };
+
             let disk_bytes = measure_path_bytes(&path, platform);
             out_plugins.push(PluginAsset {
                 id: format!("pi:{scope}:{ext_name}"),
@@ -531,9 +629,9 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
                 disk_bytes,
                 health,
                 diagnostics: diags,
-                can_toggle: true,
-                can_trash: true,
-                toggle_key: Some(ext_name),
+                can_toggle,
+                can_trash: can_toggle,
+                toggle_key,
             });
         }
     }
@@ -542,7 +640,10 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
         if seen_names.contains(&pkg) {
             continue;
         }
-        let enabled = !disabled_set.contains(&pkg);
+        let norm_pkg = crate::repair::plugin_fixer::normalize_pi_exact_pattern(&pkg);
+        if seen_norm_rels.contains(&norm_pkg) || seen_norm_abs.contains(&norm_pkg) {
+            continue;
+        }
         let is_local = pkg.starts_with("./")
             || pkg.starts_with("../")
             || pkg.starts_with('/')
@@ -553,7 +654,7 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
         } else {
             expand_path_vars(&pkg)
         };
-        let (health, diags) = if is_local && !p.exists() {
+        let (health, mut diags) = if is_local && !p.exists() {
             (
                 PluginHealth::MissingEntry,
                 vec![format!("settings.json 引用的扩展路径不存在: {pkg}")],
@@ -561,6 +662,7 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
         } else {
             (PluginHealth::Healthy, Vec::new())
         };
+        diags.push("包或显式声明的 Pi 扩展暂仅只读".to_string());
         let disk_bytes = if is_local && p.exists() {
             measure_path_bytes(&p, platform)
         } else {
@@ -572,15 +674,15 @@ fn scan_pi_plugins(platform: &dyn PlatformAdapter, out_plugins: &mut Vec<PluginA
             host_agent: PluginHost::Pi,
             scope: "global".to_string(),
             source_kind: PluginSourceKind::PackageRef,
-            enabled,
+            enabled: true,
             path: if p.exists() { p } else { settings_path.clone() },
             config_path: Some(settings_path.clone()),
             disk_bytes,
             health,
             diagnostics: diags,
-            can_toggle: true,
+            can_toggle: false,
             can_trash: false,
-            toggle_key: Some(pkg),
+            toggle_key: None,
         });
     }
 }
