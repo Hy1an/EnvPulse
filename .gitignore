@@ -59,3 +59,10 @@ logs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 本地宣传视频与封面素材（不上传 GitHub）
+/promo/
+*.mp4
+*.mov
+*.mkv
+*.webm
