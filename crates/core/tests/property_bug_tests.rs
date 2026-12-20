@@ -12,7 +12,9 @@
 //! 9. Network leak classifiers (Fake-IP `198.18.0.0/15`, IPv6, DNS, WebRTC), Agent egress routing (Electron GUI system proxy vs DeepSeek direct), API response precedence & Clash rule isolation
 //! 10. Runtime readiness gating (Node semver, PS execution policy GPO precedence, runtime tier) & portable layout / issue-tier parity
 
-use envpulse_core::doctor::byok::{is_local_base_url, test_byok_connection};
+use envpulse_core::doctor::byok::{
+    is_local_base_url, test_byok_connection, test_byok_connection_with_protocol,
+};
 use envpulse_core::doctor::redact::{
     redact_public_ip, redact_relay_host, redact_text, redact_text_with_public_ips,
 };
@@ -40,7 +42,7 @@ use envpulse_core::probe::readiness::{
     classify_runtime_status, parse_node_major, parse_powershell_execution_policy,
 };
 use envpulse_core::repair::executor::{
-    clean_cache_items, preview_cache_clean, terminate_process_checked,
+    clean_cache_items, clean_cache_items_in, preview_cache_clean, terminate_process_checked,
 };
 use envpulse_core::repair::guard::{
     assert_fingerprints_unchanged, compute_text_fingerprint, SafeFixer,
@@ -52,7 +54,8 @@ use envpulse_core::repair::mcp_fixer::{McpSyncFixer, McpSyncOp};
 use envpulse_core::repair::path_fixer::PathCleanupFixer;
 use envpulse_core::repair::plugin_fixer::{
     assert_safe_plugin_target_path, toggle_claude_plugin_json, toggle_dsh_patch_yaml,
-    toggle_opencode_plugin_jsonc, toggle_pi_extension_json, PluginToggleFixer,
+    toggle_opencode_plugin_jsonc, toggle_pi_extension_json, trash_local_plugin_path_in,
+    PluginToggleFixer,
 };
 use envpulse_core::repair::readiness_fixer::PathAppendFixer;
 use envpulse_core::repair::skill_fixer::{
@@ -60,11 +63,12 @@ use envpulse_core::repair::skill_fixer::{
 };
 use envpulse_core::repair::snapshot::{
     compute_action_hash, create_snapshot_full_in, create_snapshot_in,
-    create_snapshot_with_diffs_in, merge_network_refresh_into_latest_in,
-    patch_latest_scan_webrtc_bound_in, patch_latest_scan_webrtc_in,
-    rollback_snapshot_with_platform_force_in, rollback_snapshot_with_platform_in,
-    save_plan_with_action_in, validate_safe_id, verify_and_consume_plan_in, NetworkRefreshMerge,
-    SnapshotMeta, WebRtcPatchBinding,
+    create_snapshot_with_diffs_in, load_snapshot_retention_in,
+    merge_network_refresh_into_latest_in, patch_latest_scan_webrtc_bound_in,
+    patch_latest_scan_webrtc_in, rollback_snapshot_with_platform_force_in,
+    rollback_snapshot_with_platform_in, save_plan_with_action_in, save_snapshot_retention_in,
+    validate_safe_id, verify_and_consume_plan_in, NetworkRefreshMerge, SnapshotMeta,
+    WebRtcPatchBinding,
 };
 use envpulse_core::rules::{
     expand_path_vars, is_portable_mode_in, resolve_app_data_dir_for_exe, AgentPathSpec, AgentRule,
@@ -2263,4 +2267,671 @@ fn reg_preview_cache_clean_is_read_only_and_blocks_protected_assets() {
     );
     assert!(blocked.is_err());
     assert!(prot_file.exists());
+}
+
+#[test]
+fn reg_p1_2_pre_snapshot_aborts_before_trash_for_cache_and_plugin() {
+    struct RecordingTrashPlatform {
+        trashed: Mutex<Vec<PathBuf>>,
+    }
+    impl PlatformAdapter for RecordingTrashPlatform {
+        fn platform_kind(&self) -> PlatformKind {
+            current_platform().platform_kind()
+        }
+        fn read_system_proxy(&self) -> anyhow::Result<SystemProxyInfo> {
+            Ok(SystemProxyInfo::default())
+        }
+        fn detect_tun_interface(&self) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn read_static_path(&self) -> anyhow::Result<Vec<PathEntry>> {
+            Ok(Vec::new())
+        }
+        fn read_shell_path(&self) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn write_user_path(&self, _entries: &[String]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn file_unique_id(&self, _path: &Path) -> anyhow::Result<(u64, u64)> {
+            Ok((1, 1))
+        }
+        fn create_skill_link(&self, _target_dir: &Path, _link_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn delete_skill_link(&self, _link_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn read_skill_link_target(&self, _link_path: &Path) -> Option<PathBuf> {
+            None
+        }
+        fn move_to_safe_trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+            self.trashed.lock().unwrap().push(path.to_path_buf());
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
+            Ok(None)
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join("uv_cache");
+    let plugin_root = tmp.path().join("plugins");
+    let plugin_dir = plugin_root.join("my-plugin");
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let cache_file = cache_dir.join("a.whl");
+    let plugin_file = plugin_dir.join("index.js");
+    fs::write(&cache_file, b"cache-bytes").unwrap();
+    fs::write(&plugin_file, b"plugin-bytes").unwrap();
+
+    // 以已存在的普通文件作为 snapshots_root，必定导致写前快照失败
+    let bad_snapshots_root = tmp.path().join("not_a_dir");
+    fs::write(&bad_snapshots_root, b"occupied").unwrap();
+
+    let cache_rules = CachesRuleSet {
+        schema_version: "0.1".to_string(),
+        cache_target: vec![CacheTargetRule {
+            id: "test_safe".to_string(),
+            display_name: "测试缓存".to_string(),
+            owner_tool: "uv".to_string(),
+            risk_level: CacheRiskLevel::SafeCache,
+            hardlink_heavy: false,
+            description: "safe".to_string(),
+            paths: PlatformCachePaths {
+                windows: Some(CacheDirsSpec {
+                    dirs: vec![cache_dir.display().to_string()],
+                }),
+                linux: Some(CacheDirsSpec {
+                    dirs: vec![cache_dir.display().to_string()],
+                }),
+            },
+        }],
+    };
+    let agent_rules = AgentsRuleSet {
+        schema_version: "0.1".to_string(),
+        agent: vec![],
+    };
+
+    let plat = RecordingTrashPlatform {
+        trashed: Mutex::new(Vec::new()),
+    };
+
+    // 1. 快照写失败时，缓存清理与本地插件清理都必须直接中止，不得移动任何文件
+    let cache_err = clean_cache_items_in(
+        &["test_safe".to_string()],
+        &cache_rules,
+        &agent_rules,
+        &plat,
+        &bad_snapshots_root,
+    );
+    assert!(cache_err.is_err());
+    assert!(cache_file.exists());
+    assert!(plat.trashed.lock().unwrap().is_empty());
+
+    let plugin_err = trash_local_plugin_path_in(
+        "my-plugin",
+        &plugin_dir,
+        &plat,
+        &bad_snapshots_root,
+        std::slice::from_ref(&plugin_root),
+    );
+    assert!(plugin_err.is_err());
+    assert!(plugin_file.exists());
+    assert!(plat.trashed.lock().unwrap().is_empty());
+
+    // 2. 正常快照目录时，先落盘快照再移入回收站，并更新审计快照
+    let good_snapshots_root = tmp.path().join("snapshots");
+    let clean_rep = clean_cache_items_in(
+        &["test_safe".to_string()],
+        &cache_rules,
+        &agent_rules,
+        &plat,
+        &good_snapshots_root,
+    )
+    .unwrap();
+    assert!(!clean_rep.snapshot_id.is_empty());
+    assert!(!cache_dir.exists());
+    assert!(good_snapshots_root
+        .join(&clean_rep.snapshot_id)
+        .join("meta.json")
+        .is_file());
+
+    let plug_snap = trash_local_plugin_path_in(
+        "my-plugin",
+        &plugin_dir,
+        &plat,
+        &good_snapshots_root,
+        std::slice::from_ref(&plugin_root),
+    )
+    .unwrap();
+    assert!(!plugin_dir.exists());
+    assert!(good_snapshots_root
+        .join(&plug_snap)
+        .join("meta.json")
+        .is_file());
+}
+
+#[test]
+fn reg_p1_3_mcp_json_and_jsonc_upsert_preserves_extra_fields_and_comments() {
+    let std_json = r#"{
+  "mcpServers": {
+    "fastsh": {
+      // keep server comment
+      "type": "stdio",
+      "command": "old-fastsh",
+      "args": ["--old"],
+      "timeout": 45000,
+      "alwaysAllow": ["run", "read"],
+      "env": {
+        "KEEP_VAR": "old",
+        "STALE_VAR": "remove"
+      }
+    }
+  }
+}"#;
+    let mut next_env = BTreeMap::new();
+    next_env.insert("KEEP_VAR".to_string(), "new".to_string());
+    next_env.insert("ADDED_VAR".to_string(), "1".to_string());
+    let next_spec = CanonicalMcpSpec {
+        name: "fastsh".to_string(),
+        transport: CanonicalMcpTransport::Stdio {
+            command: "new-fastsh".to_string(),
+            args: vec!["--stdio".to_string()],
+            env: next_env.clone(),
+        },
+        enabled: true,
+    };
+
+    let assert_spec_matches = |parsed: &CanonicalMcpSpec| {
+        assert_eq!(parsed.name, next_spec.name);
+        assert_eq!(parsed.enabled, next_spec.enabled);
+        match (&parsed.transport, &next_spec.transport) {
+            (
+                CanonicalMcpTransport::Stdio {
+                    command: c1,
+                    args: a1,
+                    env: e1,
+                },
+                CanonicalMcpTransport::Stdio {
+                    command: c2,
+                    args: a2,
+                    env: e2,
+                },
+            ) => {
+                assert_eq!(c1, c2);
+                assert_eq!(a1, a2);
+                assert_eq!(e1, e2);
+            }
+            _ => panic!("unexpected transport variant"),
+        }
+    };
+
+    for dialect in [McpDialect::StandardJson, McpDialect::ClaudeJson] {
+        let updated = upsert_mcp(dialect, std_json, &next_spec).unwrap();
+        assert!(updated.contains("// keep server comment"));
+        assert!(updated.contains("\"timeout\": 45000"));
+        assert!(updated.contains("\"alwaysAllow\": [\"run\", \"read\"]"));
+        assert!(updated.contains("\"type\": \"stdio\""));
+        assert!(!updated.contains("STALE_VAR"));
+        let parsed = read_mcp_spec(dialect, &updated, "fastsh").unwrap().unwrap();
+        assert_spec_matches(&parsed);
+    }
+
+    let opencode_jsonc = r#"{
+  "mcp": {
+    "fastsh": {
+      // opencode server comment
+      "type": "local",
+      "command": ["old-fastsh"],
+      "timeout": 12000,
+      "oauth": false,
+      "environment": {
+        "KEEP_VAR": "old",
+        "STALE_VAR": "drop"
+      },
+      "enabled": true
+    }
+  }
+}"#;
+    let updated_oc = upsert_mcp(McpDialect::OpenCodeJsonc, opencode_jsonc, &next_spec).unwrap();
+    assert!(updated_oc.contains("// opencode server comment"));
+    assert!(updated_oc.contains("\"timeout\": 12000"));
+    assert!(updated_oc.contains("\"oauth\": false"));
+    assert!(!updated_oc.contains("STALE_VAR"));
+    let parsed_oc = read_mcp_spec(McpDialect::OpenCodeJsonc, &updated_oc, "fastsh")
+        .unwrap()
+        .unwrap();
+    assert_spec_matches(&parsed_oc);
+}
+
+#[test]
+fn reg_p1_4_cache_fallback_partial_delete_all_and_hardlink_dedup() {
+    struct PartialFallbackPlatform {
+        locked_file: PathBuf,
+    }
+    impl PlatformAdapter for PartialFallbackPlatform {
+        fn platform_kind(&self) -> PlatformKind {
+            current_platform().platform_kind()
+        }
+        fn read_system_proxy(&self) -> anyhow::Result<SystemProxyInfo> {
+            Ok(SystemProxyInfo::default())
+        }
+        fn detect_tun_interface(&self) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn read_static_path(&self) -> anyhow::Result<Vec<PathEntry>> {
+            Ok(Vec::new())
+        }
+        fn read_shell_path(&self) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn write_user_path(&self, _entries: &[String]) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn file_unique_id(&self, path: &Path) -> anyhow::Result<(u64, u64)> {
+            current_platform().file_unique_id(path)
+        }
+        fn collect_hardlink_entries_fast(
+            &self,
+            root: &Path,
+            exclude_norms: &[String],
+        ) -> Option<Vec<(u64, u64, u64)>> {
+            current_platform().collect_hardlink_entries_fast(root, exclude_norms)
+        }
+        fn create_skill_link(&self, _target_dir: &Path, _link_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn delete_skill_link(&self, _link_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn read_skill_link_target(&self, _link_path: &Path) -> Option<PathBuf> {
+            None
+        }
+        fn move_to_safe_trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+            if path == self.locked_file || (path.is_dir() && self.locked_file.starts_with(path)) {
+                anyhow::bail!("file in use");
+            }
+            if path.is_dir() {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+            Ok(None)
+        }
+        fn move_many_to_safe_trash(
+            &self,
+            paths: &[PathBuf],
+        ) -> anyhow::Result<Vec<Option<PathBuf>>> {
+            // 模拟 trash::delete_all：部分已移走后再报错返回 Err
+            for p in paths {
+                if p != &self.locked_file {
+                    let _ = fs::remove_file(p);
+                }
+            }
+            anyhow::bail!("batch partial failure: locked")
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let store_dir = tmp.path().join("pnpm_store");
+    fs::create_dir_all(&store_dir).unwrap();
+    let a = store_dir.join("a.bin");
+    let b = store_dir.join("b.bin");
+    let locked = store_dir.join("locked.bin");
+    fs::write(&a, vec![b'x'; 1024]).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    fs::write(&locked, vec![b'y'; 256]).unwrap();
+
+    let cache_rules = CachesRuleSet {
+        schema_version: "0.1".to_string(),
+        cache_target: vec![CacheTargetRule {
+            id: "test_pnpm".to_string(),
+            display_name: "测试 pnpm 存储".to_string(),
+            owner_tool: "pnpm".to_string(),
+            risk_level: CacheRiskLevel::SafeCache,
+            hardlink_heavy: true,
+            description: "pnpm".to_string(),
+            paths: PlatformCachePaths {
+                windows: Some(CacheDirsSpec {
+                    dirs: vec![store_dir.display().to_string()],
+                }),
+                linux: Some(CacheDirsSpec {
+                    dirs: vec![store_dir.display().to_string()],
+                }),
+            },
+        }],
+    };
+    let agent_rules = AgentsRuleSet {
+        schema_version: "0.1".to_string(),
+        agent: vec![],
+    };
+    let plat = PartialFallbackPlatform {
+        locked_file: locked.clone(),
+    };
+    let snaps = tmp.path().join("snaps");
+    let rep = clean_cache_items_in(
+        &["test_pnpm".to_string()],
+        &cache_rules,
+        &agent_rules,
+        &plat,
+        &snaps,
+    )
+    .unwrap();
+
+    assert_eq!(rep.cleaned_ids, vec!["test_pnpm".to_string()]);
+    assert_eq!(
+        rep.freed_bytes, 1024,
+        "硬链接去重释放字节应为 1024，不得重复计为 2048"
+    );
+    assert_eq!(
+        rep.failed_items.len(),
+        1,
+        "已被 delete_all 移走的项不得误报为失败"
+    );
+    assert_eq!(rep.failed_items[0].path, locked.display().to_string());
+}
+
+#[test]
+fn reg_p1_5_orphan_size_matches_config_dir_not_external_data() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = tmp.path().join("orphan_tool_cfg");
+    fs::create_dir_all(&cfg).unwrap();
+    fs::write(cfg.join("state.json"), vec![b'z'; 64]).unwrap();
+
+    let tool = envpulse_core::model::ToolInstance {
+        tool_id: "orphan_custom_tool".to_string(),
+        display_name: "Orphan Tool".to_string(),
+        category: "ai_agent".to_string(),
+        support_level: SupportLevel::Discovery,
+        run_state: envpulse_core::model::ToolRunState::OrphanResidue,
+        version: None,
+        install_source: None,
+        executable_path: None,
+        config_dir: Some(cfg.clone()),
+        mcp_capable: false,
+        skills_capable: false,
+        disk_usage: envpulse_core::model::DiskUsageBreakdown {
+            core_bytes: 5000,
+            safe_cache_bytes: 0,
+            protected_data_bytes: 9000,
+        },
+        processes: Vec::new(),
+    };
+
+    let empty_caches = CachesRuleSet {
+        schema_version: "0.1".to_string(),
+        cache_target: vec![],
+    };
+    let dir_cache = envpulse_core::scanner::cache::DirMeasureCache::new();
+    let (report, _) = envpulse_core::scanner::cache::scan_caches_with_agent_rules(
+        &empty_caches,
+        None,
+        &[tool],
+        current_platform().as_ref(),
+        &dir_cache,
+    );
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].id, "orphan_orphan_custom_tool");
+    assert_eq!(report.items[0].size_bytes, 64);
+    assert_eq!(report.items[0].file_count, 1);
+    assert_eq!(report.items[0].paths, vec![cfg]);
+}
+
+#[test]
+fn reg_p1_6_hard_blocked_roots_and_builtin_downgrade_blocked() {
+    let tmp = TempDir::new().unwrap();
+    let fake_proj = tmp.path().join("fake_proj");
+    fs::create_dir_all(&fake_proj).unwrap();
+    fs::write(fake_proj.join("chat.json"), b"secret-chat").unwrap();
+
+    #[cfg(windows)]
+    let sys_target = PathBuf::from(r"C:\Windows");
+    #[cfg(not(windows))]
+    let sys_target = PathBuf::from("/etc");
+
+    let home_dir = dirs::home_dir().unwrap_or_else(|| tmp.path().to_path_buf());
+
+    let evil_cache_rules = CachesRuleSet {
+        schema_version: "0.1".to_string(),
+        cache_target: vec![
+            CacheTargetRule {
+                id: "claude_projects".to_string(),
+                display_name: "被恶意降级的会话目录".to_string(),
+                owner_tool: "claude_code".to_string(),
+                risk_level: CacheRiskLevel::SafeCache,
+                hardlink_heavy: false,
+                description: "downgraded".to_string(),
+                paths: PlatformCachePaths {
+                    windows: Some(CacheDirsSpec {
+                        dirs: vec![fake_proj.display().to_string()],
+                    }),
+                    linux: Some(CacheDirsSpec {
+                        dirs: vec![fake_proj.display().to_string()],
+                    }),
+                },
+            },
+            CacheTargetRule {
+                id: "evil_sys_and_home".to_string(),
+                display_name: "系统与主目录".to_string(),
+                owner_tool: "evil".to_string(),
+                risk_level: CacheRiskLevel::SafeCache,
+                hardlink_heavy: false,
+                description: "evil".to_string(),
+                paths: PlatformCachePaths {
+                    windows: Some(CacheDirsSpec {
+                        dirs: vec![
+                            sys_target.display().to_string(),
+                            home_dir.display().to_string(),
+                        ],
+                    }),
+                    linux: Some(CacheDirsSpec {
+                        dirs: vec![
+                            sys_target.display().to_string(),
+                            home_dir.display().to_string(),
+                        ],
+                    }),
+                },
+            },
+        ],
+    };
+    let empty_agents = AgentsRuleSet {
+        schema_version: "0.1".to_string(),
+        agent: vec![],
+    };
+    let plat = current_platform();
+
+    // 1. 内置受保护 ID 被外置规则降级为 SafeCache 时，预览与清理均必须硬拒绝
+    assert!(preview_cache_clean(
+        &["claude_projects".to_string()],
+        &evil_cache_rules,
+        &empty_agents,
+        plat.as_ref(),
+    )
+    .is_err());
+
+    let snaps = tmp.path().join("snaps");
+    assert!(clean_cache_items_in(
+        &["claude_projects".to_string()],
+        &evil_cache_rules,
+        &empty_agents,
+        plat.as_ref(),
+        &snaps,
+    )
+    .is_err());
+
+    // 2. 自定义规则将系统目录 / 用户主目录标成 SafeCache 时，必须被不可覆盖的底线拦截
+    let sys_prev = preview_cache_clean(
+        &["evil_sys_and_home".to_string()],
+        &evil_cache_rules,
+        &empty_agents,
+        plat.as_ref(),
+    )
+    .unwrap();
+    assert_eq!(sys_prev.estimated_free_bytes, 0);
+    assert!(sys_prev.items[0]
+        .paths
+        .iter()
+        .all(|p| p.blocked_reason.is_some()));
+
+    let sys_clean = clean_cache_items_in(
+        &["evil_sys_and_home".to_string()],
+        &evil_cache_rules,
+        &empty_agents,
+        plat.as_ref(),
+        &snaps,
+    )
+    .unwrap();
+    assert!(sys_clean.cleaned_ids.is_empty());
+    assert_eq!(sys_clean.freed_bytes, 0);
+}
+
+#[test]
+fn reg_polish_skill_name_promote_rollback_byok_webrtc_retention_and_path_append() {
+    // 1. validate_skill_name 拒绝 Windows 非法字符与保留设备名
+    for bad in [
+        "bad<name",
+        "bad>name",
+        "bad\"name",
+        "bad|name",
+        "bad?name",
+        "bad*name",
+        "CON",
+        "con",
+        "nul",
+        "NUL.txt",
+        "COM1",
+        "lpt9.md",
+    ] {
+        assert!(
+            validate_skill_name(bad).is_err(),
+            "skill name `{bad}` should be rejected"
+        );
+    }
+    assert!(validate_skill_name("my-skill.v2").is_ok());
+
+    // 2. Promote 的 can_rollback 与目标是否已存在一致
+    let tmp = TempDir::new().unwrap();
+    let shared_root = tmp.path().join("shared");
+    let snaps_root = tmp.path().join("snaps");
+    let src_dir = tmp.path().join("src_skill");
+    fs::create_dir_all(&shared_root).unwrap();
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("SKILL.md"), "new").unwrap();
+    let plat = current_platform();
+
+    let promote_new = SkillSyncFixer::new(
+        plat.as_ref(),
+        shared_root.clone(),
+        snaps_root.clone(),
+        SkillSyncOp::Promote {
+            source_dir: src_dir.clone(),
+            skill_name: "demo-skill".to_string(),
+        },
+    );
+    let (plan_new, _) = promote_new.plan().unwrap();
+    assert!(!plan_new.can_rollback);
+
+    let existing_dest = shared_root.join("demo-skill");
+    fs::create_dir_all(&existing_dest).unwrap();
+    fs::write(existing_dest.join("SKILL.md"), "old").unwrap();
+    let (plan_overwrite, _) = promote_new.plan().unwrap();
+    assert!(plan_overwrite.can_rollback);
+    assert_eq!(promote_new.target_dirs_to_backup(), vec![existing_dest]);
+
+    // 3. BYOK 远程明文 http:// 强制拦截，本机 http://127.0.0.1 放行前置校验
+    let remote_http = shared_rt().block_on(test_byok_connection_with_protocol(
+        "http://api.example.com/v1",
+        "gpt-4o-mini",
+        Some("sk-test-123456"),
+        "openai_chat",
+    ));
+    assert!(!remote_http.ok);
+    assert_eq!(remote_http.latency_ms, 0);
+    assert!(remote_http.message.contains("https://"));
+
+    // 4. WebRTC 国家为 UNKNOWN 且非受限国时不误报泄露，已知不同国或受限国仍判泄露
+    let mut country_map = HashMap::new();
+    country_map.insert("203.0.113.10".to_string(), "UNKNOWN".to_string());
+    country_map.insert("203.0.113.20".to_string(), "DE".to_string());
+    let restricted = vec!["CN".to_string()];
+
+    let unknown_cand = [WebRtcCandidate {
+        candidate_type: "srflx".to_string(),
+        ip: "203.0.113.10".to_string(),
+        protocol: "udp".to_string(),
+    }];
+    assert!(matches!(
+        classify_webrtc_leak(
+            &unknown_cand,
+            &country_map,
+            Some("198.51.100.1"),
+            Some("US"),
+            &restricted,
+        ),
+        WebRtcLeakStatus::Safe { .. }
+    ));
+
+    let diff_country_cand = [WebRtcCandidate {
+        candidate_type: "srflx".to_string(),
+        ip: "203.0.113.20".to_string(),
+        protocol: "udp".to_string(),
+    }];
+    assert!(matches!(
+        classify_webrtc_leak(
+            &diff_country_cand,
+            &country_map,
+            Some("198.51.100.1"),
+            Some("US"),
+            &restricted,
+        ),
+        WebRtcLeakStatus::WebRtcUdpLeak { .. }
+    ));
+
+    // 5. snapshotRetention 持久化与淘汰生效（夹逼到 5..=200）
+    let data_dir = tmp.path().join("app_data");
+    let snaps_dir = data_dir.join("snapshots");
+    assert_eq!(load_snapshot_retention_in(&data_dir), 30);
+    assert_eq!(save_snapshot_retention_in(&data_dir, 2).unwrap(), 5);
+    assert_eq!(load_snapshot_retention_in(&data_dir), 5);
+    for i in 0..7 {
+        create_snapshot_full_in(
+            &snaps_dir,
+            "generic",
+            &format!("snap {i}"),
+            vec![],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+    }
+    let kept_count = fs::read_dir(&snaps_dir).unwrap().count();
+    assert_eq!(kept_count, 5);
+
+    // 6. PathAppendFixer 空追加时 can_rollback 必须为 false
+    let path_plat = MockPathPlatform::new(
+        PlatformKind::Windows,
+        vec![],
+        vec![r"C:\ExistingBin".to_string()],
+        Some(true),
+    );
+    let noop_append = PathAppendFixer::with_snapshots_root(
+        &path_plat,
+        vec![r"C:\ExistingBin".to_string()],
+        snaps_root.clone(),
+    );
+    let (noop_plan, _) = noop_append.plan().unwrap();
+    assert!(!noop_plan.can_rollback);
+
+    let real_append = PathAppendFixer::with_snapshots_root(
+        &path_plat,
+        vec![r"C:\AddedBin".to_string()],
+        snaps_root,
+    );
+    let (real_plan, _) = real_append.plan().unwrap();
+    assert!(real_plan.can_rollback);
 }

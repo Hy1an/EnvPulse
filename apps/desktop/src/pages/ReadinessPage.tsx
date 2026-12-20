@@ -21,6 +21,7 @@ import {
   GlossaryTerm,
   iconBoxCls,
   NoticeBanner,
+  StatusDot,
 } from "../components/Visuals";
 import type {
   AgentReadinessSummary,
@@ -293,17 +294,25 @@ export function ReadinessPage({
                         />
                       </div>
                       <span
-                        className="truncate font-semibold"
+                        className="truncate text-sm font-semibold"
                         title={ag.display_name}
                       >
                         {ag.display_name}
                       </span>
                     </div>
-                    <span
-                      className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${badge.cls}`}
-                    >
-                      {badge.label}
-                    </span>
+                    {ag.status === "ready" && !report.offline_mode ? (
+                      <StatusDot
+                        tone="ok"
+                        label={badge.label}
+                        isDark={isDark}
+                      />
+                    ) : (
+                      <span
+                        className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    )}
                   </div>
                   <div
                     className={`truncate text-xs leading-snug ${textMuted}`}
@@ -464,6 +473,17 @@ export function ReadinessPage({
           </span>
         </div>
 
+        {/* 定宽列头 */}
+        <div
+          className={`hidden border-b px-4 py-2.5 text-xs font-semibold lg:grid lg:grid-cols-[minmax(220px,1.25fr)_104px_minmax(150px,0.95fr)_minmax(0,1.2fr)_auto] lg:gap-3 ${dividerCls} ${subtleCls} ${textMuted}`}
+        >
+          <span>环境 / 策略</span>
+          <span>状态</span>
+          <span>版本 / 当前值</span>
+          <span>影响范围 / 说明</span>
+          <span className="text-right">操作</span>
+        </div>
+
         <div className={`divide-y ${dividerCls}`}>
           {rd.runtimes.map((rt) => {
             const rb = runtimeBadge(rt.status, isDark);
@@ -481,18 +501,20 @@ export function ReadinessPage({
             return (
               <div
                 key={rt.id}
-                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs ${
+                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition-colors lg:grid lg:grid-cols-[minmax(220px,1.25fr)_104px_minmax(150px,0.95fr)_minmax(0,1.2fr)_auto] lg:gap-3 ${
                   isHighlighted
                     ? isDark
                       ? "bg-amber-400/[0.06]"
                       : "bg-amber-50/70"
-                    : ""
+                    : isDark
+                      ? "hover:bg-white/[0.02]"
+                      : "hover:bg-zinc-50/70"
                 }`}
               >
-                <div className="flex min-w-44 items-center gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <Terminal className={`h-4 w-4 shrink-0 ${textMuted}`} />
-                  <div>
-                    <div className="font-semibold">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold">
                       {rt.id === "git_bash" ? (
                         <>
                           <GlossaryTerm term="Git Bash" isDark={isDark} /> (bash.exe)
@@ -503,7 +525,7 @@ export function ReadinessPage({
                     </div>
                     {rt.executable_path && (
                       <div
-                        className={`max-w-72 truncate font-mono text-xs ${textMuted}`}
+                        className={`truncate font-mono text-xs ${textMuted}`}
                         title={maskPath(rt.executable_path, privacyMask)}
                       >
                         {maskPath(rt.executable_path, privacyMask)}
@@ -512,25 +534,33 @@ export function ReadinessPage({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className={`rounded px-2 py-0.5 text-xs font-semibold ${rb.cls}`}>
-                    {rb.label}
-                  </span>
-                  {rt.version && (
-                    <span className={`font-mono text-xs ${textSecondary}`}>
-                      {rt.version}
+                <div>
+                  {rt.status === "ready" ? (
+                    <StatusDot tone="ok" label={rb.label} isDark={isDark} />
+                  ) : (
+                    <span
+                      className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
+                    >
+                      {rb.label}
                     </span>
                   )}
                 </div>
 
                 <div
-                  className={`min-w-0 flex-1 truncate text-xs ${textMuted}`}
-                  title={`影响：${depsText}`}
+                  className={`min-w-0 truncate font-mono text-xs ${textSecondary}`}
+                  title={rt.version ?? "-"}
                 >
-                  影响：{depsText}
+                  {rt.version || "-"}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div
+                  className={`min-w-0 truncate text-xs ${textMuted}`}
+                  title={`影响：${depsText}`}
+                >
+                  {depsText}
+                </div>
+
+                <div className="flex shrink-0 items-center justify-end gap-2">
                   {rt.status !== "ready" && rt.install_hint && (
                     <AppTooltip
                       isDark={isDark}
@@ -539,7 +569,7 @@ export function ReadinessPage({
                       <button
                         type="button"
                         onClick={() => void copyCommand(`rt_${rt.id}`, rt.install_hint!)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${ghostBtnCls}`}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${ghostBtnCls}`}
                       >
                         {copiedKey === `rt_${rt.id}` ? (
                           <>
@@ -568,18 +598,20 @@ export function ReadinessPage({
             return (
               <div
                 key={g.id}
-                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs ${
+                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition-colors lg:grid lg:grid-cols-[minmax(220px,1.25fr)_104px_minmax(150px,0.95fr)_minmax(0,1.2fr)_auto] lg:gap-3 ${
                   isHighlighted
                     ? isDark
                       ? "bg-amber-400/[0.06]"
                       : "bg-amber-50/70"
-                    : ""
+                    : isDark
+                      ? "hover:bg-white/[0.02]"
+                      : "hover:bg-zinc-50/70"
                 }`}
               >
-                <div className="flex min-w-44 items-center gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <ShieldCheck className={`h-4 w-4 shrink-0 ${textMuted}`} />
-                  <div>
-                    <div className="font-semibold">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold">
                       {g.id === "ps_execution_policy" ? (
                         <>
                           PowerShell <GlossaryTerm term="ExecutionPolicy" isDark={isDark} />
@@ -592,24 +624,36 @@ export function ReadinessPage({
                         g.display_name
                       )}
                     </div>
-                    <div className={`text-xs ${textMuted}`}>
-                      当前：{g.current_value}
-                    </div>
                   </div>
                 </div>
 
-                <span className={`rounded px-2 py-0.5 text-xs font-semibold ${gb.cls}`}>
-                  {gb.label}
-                </span>
+                <div>
+                  {g.status === "ok" ? (
+                    <StatusDot tone="ok" label={gb.label} isDark={isDark} />
+                  ) : (
+                    <span
+                      className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${gb.cls}`}
+                    >
+                      {gb.label}
+                    </span>
+                  )}
+                </div>
 
                 <div
-                  className={`min-w-0 flex-1 truncate text-xs ${textSecondary}`}
+                  className={`min-w-0 truncate font-mono text-xs ${textSecondary}`}
+                  title={g.current_value}
+                >
+                  {g.current_value}
+                </div>
+
+                <div
+                  className={`min-w-0 truncate text-xs ${textSecondary}`}
                   title={maskPath(g.summary, privacyMask)}
                 >
                   {maskPath(g.summary, privacyMask)}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center justify-end gap-1.5">
                   {g.can_auto_fix && g.fix_kind === "ps_exec_policy" && (
                     <button
                       type="button"

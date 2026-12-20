@@ -120,6 +120,126 @@ fn cst_str(s: &str) -> CstInputValue {
     CstInputValue::String(escape_for_cst_string(s))
 }
 
+fn set_or_append_cst_prop(obj: &CstObject, key: &str, val: CstInputValue) {
+    if let Some(p) = obj.get(key) {
+        p.set_value(val);
+    } else {
+        obj.append(&escape_for_cst_string(key), val);
+    }
+}
+
+fn remove_cst_prop(obj: &CstObject, key: &str) {
+    if let Some(p) = obj.get(key) {
+        p.remove();
+    }
+}
+
+fn sync_cst_string_map(parent: &CstObject, key: &str, map: &BTreeMap<String, String>) {
+    if map.is_empty() {
+        remove_cst_prop(parent, key);
+        return;
+    }
+    if let Some(existing_map) = parent.get(key).and_then(|p| p.object_value()) {
+        let to_remove: Vec<String> = existing_map
+            .properties()
+            .into_iter()
+            .filter_map(|prop| {
+                let prop_name = prop.name()?.decoded_value().ok()?;
+                if !map.contains_key(&prop_name) {
+                    Some(prop_name)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for rk in to_remove {
+            if let Some(p) = existing_map.get(&rk) {
+                p.remove();
+            }
+        }
+        for (k, v) in map {
+            set_or_append_cst_prop(&existing_map, k, cst_str(v));
+        }
+    } else {
+        let fields = map
+            .iter()
+            .map(|(k, v)| (escape_for_cst_string(k), cst_str(v)))
+            .collect();
+        set_or_append_cst_prop(parent, key, CstInputValue::Object(fields));
+    }
+}
+
+fn upsert_standard_json_server_in_place(obj: &CstObject, spec: &CanonicalMcpSpec) {
+    match &spec.transport {
+        CanonicalMcpTransport::Stdio { command, args, env } => {
+            remove_cst_prop(obj, "url");
+            remove_cst_prop(obj, "headers");
+            set_or_append_cst_prop(obj, "command", cst_str(command));
+            if args.is_empty() {
+                remove_cst_prop(obj, "args");
+            } else {
+                set_or_append_cst_prop(
+                    obj,
+                    "args",
+                    CstInputValue::Array(args.iter().map(|a| cst_str(a)).collect()),
+                );
+            }
+            sync_cst_string_map(obj, "env", env);
+        }
+        CanonicalMcpTransport::Http { url, headers } => {
+            remove_cst_prop(obj, "command");
+            remove_cst_prop(obj, "args");
+            remove_cst_prop(obj, "env");
+            set_or_append_cst_prop(obj, "url", cst_str(url));
+            sync_cst_string_map(obj, "headers", headers);
+        }
+    }
+    if spec.enabled {
+        remove_cst_prop(obj, "disabled");
+        if obj.get("enabled").is_some() {
+            set_or_append_cst_prop(obj, "enabled", CstInputValue::Bool(true));
+        }
+    } else {
+        set_or_append_cst_prop(obj, "disabled", CstInputValue::Bool(true));
+        if obj.get("enabled").is_some() {
+            set_or_append_cst_prop(obj, "enabled", CstInputValue::Bool(false));
+        }
+    }
+}
+
+fn upsert_opencode_server_in_place(obj: &CstObject, spec: &CanonicalMcpSpec) {
+    match &spec.transport {
+        CanonicalMcpTransport::Stdio { command, args, env } => {
+            remove_cst_prop(obj, "url");
+            remove_cst_prop(obj, "headers");
+            remove_cst_prop(obj, "args");
+            set_or_append_cst_prop(obj, "type", cst_str("local"));
+            let mut cmd_arr = vec![cst_str(command)];
+            for a in args {
+                cmd_arr.push(cst_str(a));
+            }
+            set_or_append_cst_prop(obj, "command", CstInputValue::Array(cmd_arr));
+            let env_key = if obj.get("environment").is_some() || obj.get("env").is_none() {
+                remove_cst_prop(obj, "env");
+                "environment"
+            } else {
+                "env"
+            };
+            sync_cst_string_map(obj, env_key, env);
+        }
+        CanonicalMcpTransport::Http { url, headers } => {
+            remove_cst_prop(obj, "command");
+            remove_cst_prop(obj, "args");
+            remove_cst_prop(obj, "environment");
+            remove_cst_prop(obj, "env");
+            set_or_append_cst_prop(obj, "type", cst_str("remote"));
+            set_or_append_cst_prop(obj, "url", cst_str(url));
+            sync_cst_string_map(obj, "headers", headers);
+        }
+    }
+    set_or_append_cst_prop(obj, "enabled", CstInputValue::Bool(spec.enabled));
+}
+
 fn spec_to_cst_value(spec: &CanonicalMcpSpec, dialect: McpDialect) -> CstInputValue {
     let mut fields: Vec<(String, CstInputValue)> = Vec::new();
     match &spec.transport {
@@ -371,11 +491,17 @@ pub fn upsert_mcp(dialect: McpDialect, content: &str, spec: &CanonicalMcpSpec) -
                 .map_err(|e| anyhow::anyhow!("解析 JSON/JSONC 失败: {e}"))?;
             let root_obj = ensure_root_object(&root)?;
             let servers = ensure_child_object(&root_obj, "mcpServers")?;
-            let val = spec_to_cst_value(spec, dialect);
             if let Some(prop) = servers.get(&spec.name) {
-                prop.set_value(val);
+                if let Some(existing_obj) = prop.object_value() {
+                    upsert_standard_json_server_in_place(&existing_obj, spec);
+                } else {
+                    prop.set_value(spec_to_cst_value(spec, dialect));
+                }
             } else {
-                servers.append(&escape_for_cst_string(&spec.name), val);
+                servers.append(
+                    &escape_for_cst_string(&spec.name),
+                    spec_to_cst_value(spec, dialect),
+                );
             }
             root.to_string()
         }
@@ -411,11 +537,17 @@ pub fn upsert_mcp(dialect: McpDialect, content: &str, spec: &CanonicalMcpSpec) -
                     mcp_obj
                 }
             };
-            let val = spec_to_cst_value(spec, dialect);
             if let Some(prop) = target_container.get(&spec.name) {
-                prop.set_value(val);
+                if let Some(existing_obj) = prop.object_value() {
+                    upsert_opencode_server_in_place(&existing_obj, spec);
+                } else {
+                    prop.set_value(spec_to_cst_value(spec, dialect));
+                }
             } else {
-                target_container.append(&escape_for_cst_string(&spec.name), val);
+                target_container.append(
+                    &escape_for_cst_string(&spec.name),
+                    spec_to_cst_value(spec, dialect),
+                );
             }
             root.to_string()
         }

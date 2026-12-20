@@ -32,10 +32,11 @@ use envpulse_core::repair::skill_fixer::{
 use envpulse_core::repair::snapshot::{
     atomic_write_bytes, build_webrtc_leak_finding, compute_action_hash, create_snapshot_full_in,
     create_snapshot_with_diffs, current_host_fingerprint, list_snapshots, load_ignored_findings,
-    load_latest_scan, merge_network_refresh_into_latest, new_refresh_id,
+    load_latest_scan, load_snapshot_retention, merge_network_refresh_into_latest, new_refresh_id,
     patch_latest_scan_webrtc_bound, read_snapshot_diff, rollback_snapshot_verified,
-    save_ignored_findings, save_latest_scan, save_plan_with_action, verify_and_consume_plan,
-    NetworkRefreshMerge, RollbackReport, SnapshotDiffDetail, SnapshotMeta, WebRtcPatchBinding,
+    save_ignored_findings, save_latest_scan, save_plan_with_action, save_snapshot_retention,
+    verify_and_consume_plan, NetworkRefreshMerge, RollbackReport, SnapshotDiffDetail, SnapshotMeta,
+    WebRtcPatchBinding,
 };
 use envpulse_core::rules::{
     app_data_dir, app_logs_dir, expand_path_vars, init_user_rules_dir, is_portable_mode,
@@ -1057,6 +1058,16 @@ fn save_ignored_findings_cmd(codes: Vec<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_snapshot_retention_cmd() -> usize {
+    load_snapshot_retention()
+}
+
+#[tauri::command]
+fn set_snapshot_retention_cmd(limit: usize) -> Result<usize, String> {
+    save_snapshot_retention(limit).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn init_rules_cmd() -> Result<String, String> {
     tokio::task::spawn_blocking(|| {
         init_user_rules_dir()
@@ -1345,6 +1356,8 @@ pub fn run() {
             init_rules_cmd,
             load_ignored_findings_cmd,
             save_ignored_findings_cmd,
+            get_snapshot_retention_cmd,
+            set_snapshot_retention_cmd,
             get_app_data_dir_cmd,
             get_app_runtime_info_cmd,
             open_logs_dir_cmd,

@@ -486,6 +486,19 @@ impl LoadedRules {
     }
 }
 
+/// 返回编译期内嵌的默认 Agent 与缓存规则集（供安全护栏兜底，防止外置用户规则降级内置保护）
+pub fn builtin_default_rules() -> (AgentsRuleSet, CachesRuleSet) {
+    let agents = toml::from_str(DEFAULT_AGENTS_TOML).unwrap_or(AgentsRuleSet {
+        schema_version: "0.1".to_string(),
+        agent: Vec::new(),
+    });
+    let caches = toml::from_str(DEFAULT_CACHES_TOML).unwrap_or(CachesRuleSet {
+        schema_version: "0.1".to_string(),
+        cache_target: Vec::new(),
+    });
+    (agents, caches)
+}
+
 fn read_with_fallback(
     candidates: &[(String, PathBuf)],
     file_name: &str,

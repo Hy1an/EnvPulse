@@ -940,8 +940,15 @@ pub fn classify_webrtc_leak(
         if same_country_as_proxy {
             continue;
         }
+        let known_proxy_country = proxy_country
+            .map(str::trim)
+            .filter(|pc| !is_unknown_country(pc));
+        let both_countries_known_different = !is_unknown_country(&ctry)
+            && known_proxy_country.is_some_and(|pc| !pc.eq_ignore_ascii_case(&ctry));
         if is_restricted(&ctry, restricted_countries)
-            || (proxy_ipv4.is_some() && ip.parse::<Ipv4Addr>().is_ok())
+            || (proxy_ipv4.is_some()
+                && ip.parse::<Ipv4Addr>().is_ok()
+                && both_countries_known_different)
         {
             return WebRtcLeakStatus::WebRtcUdpLeak {
                 exposed_ip: ip.clone(),

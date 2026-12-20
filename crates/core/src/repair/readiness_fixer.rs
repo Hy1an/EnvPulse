@@ -6,7 +6,7 @@ use crate::repair::guard::{
     assert_fingerprints_unchanged, compute_text_fingerprint, SafeFixer, SnapshotReceipt,
 };
 #[cfg(windows)]
-use crate::repair::snapshot::create_snapshot_with_diffs_in;
+use crate::repair::snapshot::{create_snapshot_with_diffs_in, update_snapshot_audit_in};
 use crate::repair::snapshot::{
     read_user_path_for_uri, record_after_fingerprints_in, rollback_snapshot_with_platform_force_in,
 };
@@ -192,7 +192,7 @@ impl<'a> SafeFixer for PathAppendFixer<'a> {
                 ),
                 diffs: vec![diff],
                 requires_elevation: false,
-                can_rollback: true,
+                can_rollback: !added.is_empty(),
             },
             vec![fp],
         ))
@@ -398,6 +398,7 @@ pub fn apply_ps_execution_policy_fix() -> Result<String> {
             .unwrap_or("Undefined")
             .to_string();
 
+        let snapshots_root = app_data_dir().join("snapshots");
         let pre_fp =
             compute_text_fingerprint("powershell://ExecutionPolicy/CurrentUser", &before_pol);
         let pre_diff = FileDiff {
@@ -407,14 +408,16 @@ pub fn apply_ps_execution_policy_fix() -> Result<String> {
             after: "CurrentUser: RemoteSigned".to_string(),
             existed: Some(true),
         };
-        let _pre_snap = create_snapshot_with_diffs_in(
-            &app_data_dir().join("snapshots"),
+        let pre_receipt = create_snapshot_with_diffs_in(
+            &snapshots_root,
             "audit_ps_policy",
             &format!("准备设置 PowerShell CurrentUser 执行策略: {before_pol} -> RemoteSigned"),
             vec![pre_fp],
             &[],
             &[pre_diff],
-        );
+        )
+        .context("写入 PowerShell 执行策略写前审计快照失败，已中止修改")?;
+        let snapshot_id = pre_receipt.snapshot_id().to_string();
 
         let set_out = run_powershell_timeout(
             &ps,
@@ -424,11 +427,70 @@ pub fn apply_ps_execution_policy_fix() -> Result<String> {
         .context("执行 Set-ExecutionPolicy 失败")?;
         if !set_out.status.success() {
             let err = String::from_utf8_lossy(&set_out.stderr);
+            let _ = update_snapshot_audit_in(
+                &snapshots_root,
+                &snapshot_id,
+                &format!(
+                    "设置 PowerShell CurrentUser 执行策略失败（策略未变更）: {}",
+                    err.trim()
+                ),
+                &[FileDiff {
+                    target_uri: "powershell://ExecutionPolicy/CurrentUser".to_string(),
+                    value_kind_hint: Some("PowerShell ExecutionPolicy（失败）".to_string()),
+                    before: before_txt.trim().to_string(),
+                    after: format!("执行失败: {}", err.trim()),
+                    existed: Some(true),
+                }],
+            );
             anyhow::bail!("设置执行策略失败: {}", err.trim());
         }
 
-        let verify_cu = run_powershell_timeout(&ps, "Get-ExecutionPolicy -Scope CurrentUser", 10)
-            .context("设置后回读 PowerShell CurrentUser 策略失败")?;
+        let rollback_policy = |reason: &str| -> String {
+            match run_powershell_timeout(
+                &ps,
+                &format!("Set-ExecutionPolicy -Scope CurrentUser {prev_cu_token} -Force"),
+                10,
+            ) {
+                Ok(out) if out.status.success() => {
+                    format!("{reason}，已自动恢复原 CurrentUser 策略 ({prev_cu_token})")
+                }
+                Ok(out) => {
+                    let rb_err = String::from_utf8_lossy(&out.stderr);
+                    format!(
+                        "{reason}；且回滚原 CurrentUser 策略 ({prev_cu_token}) 失败: {}",
+                        rb_err.trim()
+                    )
+                }
+                Err(rb_err) => {
+                    format!("{reason}；且执行回滚命令失败: {rb_err}")
+                }
+            }
+        };
+
+        let verify_cu =
+            match run_powershell_timeout(&ps, "Get-ExecutionPolicy -Scope CurrentUser", 10) {
+                Ok(v) => v,
+                Err(e) => {
+                    let msg = rollback_policy(&format!(
+                        "设置后回读 PowerShell CurrentUser 策略失败: {e}"
+                    ));
+                    let _ = update_snapshot_audit_in(
+                        &snapshots_root,
+                        &snapshot_id,
+                        &msg,
+                        &[FileDiff {
+                            target_uri: "powershell://ExecutionPolicy/CurrentUser".to_string(),
+                            value_kind_hint: Some(
+                                "PowerShell ExecutionPolicy（已回滚）".to_string(),
+                            ),
+                            before: before_txt.trim().to_string(),
+                            after: msg.clone(),
+                            existed: Some(true),
+                        }],
+                    );
+                    anyhow::bail!("{msg}");
+                }
+            };
         let verify_cu_pol = if verify_cu.status.success() {
             String::from_utf8_lossy(&verify_cu.stdout)
                 .trim()
@@ -436,27 +498,62 @@ pub fn apply_ps_execution_policy_fix() -> Result<String> {
         } else {
             String::new()
         };
-        let list_after = run_powershell_timeout(&ps, "Get-ExecutionPolicy -List", 10)
-            .context("设置后读取 Get-ExecutionPolicy -List 失败")?;
-        if !list_after.status.success() {
-            let _ = run_powershell_timeout(
-                &ps,
-                &format!("Set-ExecutionPolicy -Scope CurrentUser {prev_cu_token} -Force"),
-                10,
-            );
-            anyhow::bail!("写后回读执行策略列表失败，已回滚原 CurrentUser 策略");
-        }
+        let list_after = match run_powershell_timeout(&ps, "Get-ExecutionPolicy -List", 10) {
+            Ok(v) if v.status.success() => v,
+            Ok(v) => {
+                let err = String::from_utf8_lossy(&v.stderr);
+                let msg = rollback_policy(&format!("写后回读执行策略列表失败: {}", err.trim()));
+                let _ = update_snapshot_audit_in(
+                    &snapshots_root,
+                    &snapshot_id,
+                    &msg,
+                    &[FileDiff {
+                        target_uri: "powershell://ExecutionPolicy/CurrentUser".to_string(),
+                        value_kind_hint: Some("PowerShell ExecutionPolicy（已回滚）".to_string()),
+                        before: before_txt.trim().to_string(),
+                        after: msg.clone(),
+                        existed: Some(true),
+                    }],
+                );
+                anyhow::bail!("{msg}");
+            }
+            Err(e) => {
+                let msg =
+                    rollback_policy(&format!("设置后读取 Get-ExecutionPolicy -List 失败: {e}"));
+                let _ = update_snapshot_audit_in(
+                    &snapshots_root,
+                    &snapshot_id,
+                    &msg,
+                    &[FileDiff {
+                        target_uri: "powershell://ExecutionPolicy/CurrentUser".to_string(),
+                        value_kind_hint: Some("PowerShell ExecutionPolicy（已回滚）".to_string()),
+                        before: before_txt.trim().to_string(),
+                        after: msg.clone(),
+                        existed: Some(true),
+                    }],
+                );
+                anyhow::bail!("{msg}");
+            }
+        };
         let after_txt = String::from_utf8_lossy(&list_after.stdout).to_string();
         let (after_pol, blocked, _) = parse_powershell_execution_policy(&after_txt);
         if !verify_cu_pol.eq_ignore_ascii_case("RemoteSigned") || blocked {
-            let _ = run_powershell_timeout(
-                &ps,
-                &format!("Set-ExecutionPolicy -Scope CurrentUser {prev_cu_token} -Force"),
-                10,
+            let msg = rollback_policy(&format!(
+                "策略修改后校验未通过（CurrentUser={verify_cu_pol}, Effective={after_pol}）"
+            ));
+            let _ = update_snapshot_audit_in(
+                &snapshots_root,
+                &snapshot_id,
+                &msg,
+                &[FileDiff {
+                    target_uri: "powershell://ExecutionPolicy/CurrentUser".to_string(),
+                    value_kind_hint: Some("PowerShell ExecutionPolicy（已回滚）".to_string()),
+                    before: before_txt.trim().to_string(),
+                    after: msg.clone(),
+                    existed: Some(true),
+                }],
             );
-            anyhow::bail!(
-                "策略修改后校验未通过（CurrentUser={verify_cu_pol}, Effective={after_pol}），已自动恢复原 CurrentUser 策略"
-            );
+            anyhow::bail!("{msg}");
         }
 
         let diff = FileDiff {
@@ -466,18 +563,18 @@ pub fn apply_ps_execution_policy_fix() -> Result<String> {
             after: after_txt.trim().to_string(),
             existed: Some(true),
         };
-        let fp = compute_text_fingerprint("powershell://ExecutionPolicy/CurrentUser", &before_pol);
-        let _ = create_snapshot_with_diffs_in(
-            &app_data_dir().join("snapshots"),
-            "audit_ps_policy",
+        let audit_note = match update_snapshot_audit_in(
+            &snapshots_root,
+            &snapshot_id,
             &format!("设置 PowerShell CurrentUser 执行策略: {before_pol} -> RemoteSigned"),
-            vec![fp],
-            &[],
             &[diff],
-        );
+        ) {
+            Ok(()) => String::new(),
+            Err(e) => format!("；注意：更新写后审计明细失败（写前快照 {snapshot_id} 已保留）: {e}"),
+        };
 
         Ok(format!(
-            "PowerShell CurrentUser 执行策略已设为 RemoteSigned（当前生效 {after_pol}），现可正常执行全局 .ps1 脚本"
+            "PowerShell CurrentUser 执行策略已设为 RemoteSigned（当前生效 {after_pol}），现可正常执行全局 .ps1 脚本{audit_note}"
         ))
     }
 }

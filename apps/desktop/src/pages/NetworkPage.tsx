@@ -1,5 +1,10 @@
+import { useState } from "react";
 import {
   ArrowLeftRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Equal,
   ExternalLink,
   RefreshCw,
@@ -11,6 +16,7 @@ import {
   AppTooltip,
   GlossaryTerm,
   iconBoxCls,
+  StatusDot,
   TopologyDiagram,
 } from "../components/Visuals";
 import type {
@@ -240,12 +246,25 @@ export function NetworkPage({
   textMuted: string;
   onOpenUrl: (url: string) => void;
 }) {
+  const [expandSplitEgress, setExpandSplitEgress] = useState(false);
+  const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
   const isOffline = offlineMode || report.offline_mode;
   const net = report.snapshot.network;
   const lc = net.local_check;
   const effectiveEgress = net.proxy_ip ?? net.direct_ip;
   const bothIpsPresent = Boolean(net.direct_ip && net.proxy_ip);
   const ipsSame = bothIpsPresent && net.direct_ip!.ip === net.proxy_ip!.ip;
+
+  const handleCopyText = (key: string, text: string) => {
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+    });
+  };
 
   const handleRefreshAll = async () => {
     await onRefreshNetwork();
@@ -576,60 +595,146 @@ export function NetworkPage({
         </div>
       </div>
 
-      {/* 1. 双列对比主卡：绕过系统代理通道 vs 系统代理/本地端口通道 */}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <EgressChannelCard
-          title={lc.tun_detected ? "绕过系统代理通道" : "本机直连出口"}
-          subtitle={
-            lc.tun_detected
-              ? "未走 HTTP 系统代理（当前受 TUN 虚拟网卡接管）"
-              : "强制绕过系统代理直接探测"
-          }
-          info={net.direct_ip}
-          tun={lc.tun_detected}
-          offline={isOffline}
-          privacyMask={privacyMask}
-          isDark={isDark}
-          cardCls={cardCls}
-          subtleCls={subtleCls}
-          textMuted={textMuted}
-        />
-        <EgressChannelCard
-          title={
-            lc.system_proxy_enabled
-              ? "系统代理出口"
-              : hasPort
-                ? "本地代理端口出口"
-                : "代理通道出口"
-          }
-          subtitle={
-            lc.system_proxy_enabled
-              ? lc.system_proxy_server
-                ? sysProxyState.status === "confirmed"
-                  ? `经系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}`
-                  : sysProxyState.status === "dead"
-                    ? `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}（端口未监听）`
-                    : `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}（未本机探活）`
-                : "系统代理已开启（未提供地址，状态未知）"
-              : hasPort
-                ? `系统代理未开 · 经本地端口 :${lc.active_local_ports[0]} 探测`
-                : "未开启系统代理且无本地监听端口"
-          }
-          info={net.proxy_ip}
-          tun={false}
-          offline={isOffline}
-          emptyHint={
-            (lc.system_proxy_enabled || hasPort) && devOkCount > 0
-              ? "代理通道连通（当前 IP 查询源受限或超时，可在设置中切换数据源）"
-              : undefined
-          }
-          privacyMask={privacyMask}
-          isDark={isDark}
-          cardCls={cardCls}
-          subtleCls={subtleCls}
-          textMuted={textMuted}
-        />
-      </div>
+      {/* 1. 出口对比与网络画像：出口一致时默认折叠为精炼主卡，分流或手动展开时呈双列对比 */}
+      {(() => {
+        const unifiedIp =
+          bothIpsPresent && ipsSame && !expandSplitEgress
+            ? net.proxy_ip
+            : null;
+        if (unifiedIp) {
+          return (
+        <div className={`${cardCls} p-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`text-xs font-medium ${textMuted}`}>
+                  统一出口 IP
+                </span>
+                <StatusDot
+                  tone={
+                    getEgressRegionStatus(unifiedIp).tone === "warn"
+                      ? "warn"
+                      : "ok"
+                  }
+                  label={getEgressRegionStatus(unifiedIp).label}
+                  isDark={isDark}
+                />
+                {ipTypeBadge(unifiedIp.ip_type, isDark) && (
+                  <span className={`text-xs ${textMuted}`}>
+                    · {ipTypeBadge(unifiedIp.ip_type, isDark)?.label}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="select-text font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums">
+                  {maskPublicIp(unifiedIp.ip, privacyMask)}
+                </span>
+                <span className={`text-xs font-medium ${textSecondary}`}>
+                  {countryTagText(unifiedIp.country_code)}
+                </span>
+                <span className={`truncate text-xs ${textMuted}`}>
+                  {[unifiedIp.asn, unifiedIp.isp]
+                    .filter(Boolean)
+                    .join(" ") || "-"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-col items-end gap-1.5">
+              <div className="flex items-center gap-2">
+                <span className={`text-xs ${textMuted}`}>
+                  源: {unifiedIp.provider}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setExpandSplitEgress(true)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${ghostBtnCls}`}
+                >
+                  <span>展开双通道对比</span>
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className={`text-xs ${textMuted}`}>
+                {lc.tun_detected ? "TUN 虚拟网卡透明接管" : "直连"} 与{" "}
+                {lc.system_proxy_server
+                  ? `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}`
+                  : "代理通道"}{" "}
+                出口完全一致
+              </div>
+            </div>
+          </div>
+        </div>
+          );
+        }
+        return (
+        <div className="space-y-2">
+          {bothIpsPresent && ipsSame && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setExpandSplitEgress(false)}
+                className={`inline-flex items-center gap-1 text-xs font-medium ${textMuted} hover:underline`}
+              >
+                <span>收起为统一出口卡片</span>
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <EgressChannelCard
+              title={lc.tun_detected ? "绕过系统代理通道" : "本机直连出口"}
+              subtitle={
+                lc.tun_detected
+                  ? "未走 HTTP 系统代理（当前受 TUN 虚拟网卡接管）"
+                  : "强制绕过系统代理直接探测"
+              }
+              info={net.direct_ip}
+              tun={lc.tun_detected}
+              offline={isOffline}
+              privacyMask={privacyMask}
+              isDark={isDark}
+              cardCls={cardCls}
+              subtleCls={subtleCls}
+              textMuted={textMuted}
+            />
+            <EgressChannelCard
+              title={
+                lc.system_proxy_enabled
+                  ? "系统代理出口"
+                  : hasPort
+                    ? "本地代理端口出口"
+                    : "代理通道出口"
+              }
+              subtitle={
+                lc.system_proxy_enabled
+                  ? lc.system_proxy_server
+                    ? sysProxyState.status === "confirmed"
+                      ? `经系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}`
+                      : sysProxyState.status === "dead"
+                        ? `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}（端口未监听）`
+                        : `系统代理 ${maskRelayHost(lc.system_proxy_server, privacyMask)}（未本机探活）`
+                    : "系统代理已开启（未提供地址，状态未知）"
+                  : hasPort
+                    ? `系统代理未开 · 经本地端口 :${lc.active_local_ports[0]} 探测`
+                    : "未开启系统代理且无本地监听端口"
+              }
+              info={net.proxy_ip}
+              tun={false}
+              offline={isOffline}
+              emptyHint={
+                (lc.system_proxy_enabled || hasPort) && devOkCount > 0
+                  ? "代理通道连通（当前 IP 查询源受限或超时，可在设置中切换数据源）"
+                  : undefined
+              }
+              privacyMask={privacyMask}
+              isDark={isDark}
+              cardCls={cardCls}
+              subtleCls={subtleCls}
+              textMuted={textMuted}
+            />
+          </div>
+        </div>
+        );
+      })()}
 
       {/* 2. 单行合并状态条：三重防泄露（IPv6 / DNS / WebRTC） + 本地代理核心参数 */}
       <div
@@ -714,141 +819,244 @@ export function NetworkPage({
             尚未识别到需要外网出口探测的 AI Agent。
           </div>
         ) : (
-          <div className={`divide-y ${dividerCls}`}>
-            {agentEgress.map((ag) => {
-              const rb = routeBadgeMeta(ag.route_kind, isDark);
-              const vm = verdictMeta(ag.verdict, ag.latency_ms, ag.status_code, isDark);
-              const hasWarning =
-                ag.route_kind === "direct_leak" ||
-                ag.verdict === "geo_blocked403" ||
-                ag.verdict === "waf_blocked";
+          <div>
+            {/* 轻量表头（大厂表格秩序感） */}
+            <div
+              className={`hidden border-b px-4 py-2 text-xs font-semibold xl:grid xl:grid-cols-[minmax(150px,1.05fr)_minmax(185px,1.15fr)_minmax(0,1.2fr)_minmax(145px,0.9fr)_150px] xl:gap-3 ${dividerCls} ${subtleCls} ${textMuted}`}
+            >
+              <span>Agent</span>
+              <span>路由通道</span>
+              <span>探测目标</span>
+              <span>实际出口</span>
+              <span className="text-right">连通与延迟</span>
+            </div>
+            <div className={`divide-y ${dividerCls}`}>
+              {agentEgress.map((ag) => {
+                const rb = routeBadgeMeta(ag.route_kind, isDark);
+                const vm = verdictMeta(
+                  ag.verdict,
+                  ag.latency_ms,
+                  ag.status_code,
+                  isDark,
+                );
+                const isHealthyVerdict =
+                  ag.verdict === "allowed" ||
+                  ag.verdict === "custom_reachable" ||
+                  ag.verdict === "local_reachable";
+                const hasWarning =
+                  ag.route_kind === "direct_leak" ||
+                  ag.verdict === "geo_blocked403" ||
+                  ag.verdict === "waf_blocked";
+                const isExpanded = expandedAgentId === ag.tool_id;
 
-              const targetText = maskRelayHost(ag.target_host, privacyMask);
-              const exitText = ag.exit_ip
-                ? `${maskPublicIp(ag.exit_ip, privacyMask)} · ${
-                    ag.exit_country ?? "-"
-                  }`
-                : ag.route_kind === "local_model"
-                  ? "本机回环"
-                  : "-";
+                const targetText = maskRelayHost(ag.target_host, privacyMask);
+                const exitText = ag.exit_ip
+                  ? `${maskPublicIp(ag.exit_ip, privacyMask)} · ${
+                      ag.exit_country ?? "-"
+                    }`
+                  : ag.route_kind === "local_model"
+                    ? "本机回环"
+                    : "-";
+                const maskedDetail = maskPublicIp(
+                  maskPath(ag.detail, privacyMask),
+                  privacyMask,
+                );
 
-              return (
-                <AppTooltip
-                  key={ag.tool_id}
-                  isDark={isDark}
-                  content={maskPublicIp(maskPath(ag.detail, privacyMask), privacyMask)}
-                >
+                return (
                   <div
-                    className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-xs xl:grid xl:grid-cols-[minmax(130px,1fr)_minmax(175px,1.15fr)_minmax(0,1.25fr)_minmax(145px,0.95fr)_auto] xl:gap-3 ${
+                    key={ag.tool_id}
+                    className={
                       hasWarning
                         ? isDark
                           ? "bg-amber-500/[0.04]"
                           : "bg-amber-50/50"
                         : ""
-                    }`}
+                    }
                   >
-                    {/* Agent 图标 + 名称 */}
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconBoxCls(isDark)}`}
-                      >
-                        <BrandIcon
-                          id={ag.tool_id}
-                          name={ag.display_name}
-                          size={18}
-                        />
-                      </div>
-                      <span
-                        className="truncate text-[13.5px] font-semibold"
-                        title={ag.display_name}
-                      >
-                        {ag.display_name}
-                      </span>
-                    </div>
-
-                    {/* 路由方式 + Clash/Mihomo 命中规则组/节点 */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {ag.route_kind === "tun_takeover" ? (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setExpandedAgentId((prev) =>
+                          prev === ag.tool_id ? null : ag.tool_id,
+                        )
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setExpandedAgentId((prev) =>
+                            prev === ag.tool_id ? null : ag.tool_id,
+                          );
+                        }
+                      }}
+                      className={`flex cursor-pointer flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-xs transition-colors xl:grid xl:grid-cols-[minmax(150px,1.05fr)_minmax(185px,1.15fr)_minmax(0,1.2fr)_minmax(145px,0.9fr)_150px] xl:gap-3 ${
+                        isDark ? "hover:bg-white/[0.025]" : "hover:bg-zinc-50/80"
+                      }`}
+                    >
+                      {/* Agent 图标 + 名称 */}
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {isExpanded ? (
+                          <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${textMuted}`} />
+                        ) : (
+                          <ChevronRight className={`h-3.5 w-3.5 shrink-0 opacity-60 ${textMuted}`} />
+                        )}
+                        <div
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconBoxCls(isDark)}`}
+                        >
+                          <BrandIcon
+                            id={ag.tool_id}
+                            name={ag.display_name}
+                            size={18}
+                          />
+                        </div>
                         <span
-                          className={`inline-block rounded px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
+                          className="truncate text-sm font-semibold"
+                          title={ag.display_name}
                         >
-                          <GlossaryTerm term="TUN 接管" isDark={isDark} />
+                          {ag.display_name}
                         </span>
-                      ) : ag.route_kind === "direct_leak" ? (
-                        <AppTooltip
-                          isDark={isDark}
-                          content="多数 CLI 工具在非 TUN 模式下默认忽略 Windows 系统代理，导致请求直接出网。"
-                        >
+                      </div>
+
+                      {/* 路由方式 + Clash/Mihomo 命中规则组/节点 */}
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {ag.route_kind === "tun_takeover" ? (
                           <span
-                            className={`inline-block cursor-help rounded px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
+                            className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
+                          >
+                            <GlossaryTerm term="TUN 接管" isDark={isDark} />
+                          </span>
+                        ) : ag.route_kind === "direct_leak" ? (
+                          <AppTooltip
+                            isDark={isDark}
+                            content="多数 CLI 工具在非 TUN 模式下默认忽略 Windows 系统代理，导致请求直接出网。"
+                          >
+                            <span
+                              className={`inline-block cursor-help rounded-md px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
+                            >
+                              {rb.label}
+                            </span>
+                          </AppTooltip>
+                        ) : (
+                          <span
+                            className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
                           >
                             {rb.label}
                           </span>
-                        </AppTooltip>
-                      ) : (
-                        <span
-                          className={`inline-block rounded px-2 py-0.5 text-xs font-semibold ${rb.cls}`}
-                        >
-                          {rb.label}
-                        </span>
-                      )}
-                      {ag.policy_group && ag.route_kind !== "local_model" && (
-                        <span
-                          className={`inline-block max-w-[140px] truncate rounded px-2 py-0.5 text-xs font-semibold ${subtleCls} ${textSecondary}`}
-                          title={
-                            ag.proxy_node
-                              ? `策略组 ${ag.policy_group} → ${ag.proxy_node}`
-                              : `策略组 ${ag.policy_group}`
-                          }
-                        >
-                          {ag.proxy_node
-                            ? `${ag.policy_group} · ${ag.proxy_node}`
-                            : ag.policy_group}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 目标端点 */}
-                    <div
-                      className={`min-w-0 truncate font-mono text-xs ${textSecondary}`}
-                      title={targetText}
-                    >
-                      {targetText}
-                    </div>
-
-                    {/* 实际出口 IP · 地区 */}
-                    <div
-                      className={`min-w-0 truncate text-xs tabular-nums ${
-                        ag.exit_ip ? "font-mono" : ""
-                      } ${textSecondary}`}
-                      title={exitText}
-                    >
-                      {exitText}
-                    </div>
-
-                    {/* 状态与延迟（主状态「可达 / 地区受限」，HTTP 状态码弱化作次级灰字） */}
-                    <div className="flex min-w-0 items-center justify-end gap-1.5 whitespace-nowrap">
-                      {vm.subCode && (
-                        <AppTooltip isDark={isDark} content={vm.tip}>
+                        )}
+                        {ag.policy_group && ag.route_kind !== "local_model" && (
                           <span
-                            className={`hidden cursor-help font-mono text-xs tabular-nums sm:inline ${textMuted}`}
+                            className={`inline-block max-w-[140px] truncate rounded-md px-2 py-0.5 text-xs font-semibold ${subtleCls} ${textSecondary}`}
+                            title={
+                              ag.proxy_node
+                                ? `策略组 ${ag.policy_group} → ${ag.proxy_node}`
+                                : `策略组 ${ag.policy_group}`
+                            }
                           >
-                            {vm.subCode}
+                            {ag.proxy_node
+                              ? `${ag.policy_group} · ${ag.proxy_node}`
+                              : ag.policy_group}
                           </span>
+                        )}
+                      </div>
+
+                      {/* 目标端点 */}
+                      <div
+                        className={`min-w-0 truncate font-mono text-xs ${textSecondary}`}
+                        title={targetText}
+                      >
+                        {targetText}
+                      </div>
+
+                      {/* 实际出口 IP · 地区 */}
+                      <div
+                        className={`min-w-0 truncate text-xs tabular-nums ${
+                          ag.exit_ip ? "font-mono" : ""
+                        } ${textSecondary}`}
+                        title={exitText}
+                      >
+                        {exitText}
+                      </div>
+
+                      {/* 状态与延迟（健康态用清爽 StatusDot，异常态保留警示胶囊） */}
+                      <div className="flex min-w-0 items-center justify-end gap-2 whitespace-nowrap">
+                        {vm.subCode && (
+                          <AppTooltip isDark={isDark} content={vm.tip}>
+                            <span
+                              className={`hidden cursor-help font-mono text-xs tabular-nums sm:inline ${textMuted}`}
+                            >
+                              {vm.subCode}
+                            </span>
+                          </AppTooltip>
+                        )}
+                        <AppTooltip isDark={isDark} content={vm.tip}>
+                          {isHealthyVerdict ? (
+                            <span>
+                              <StatusDot
+                                tone="ok"
+                                label={vm.label}
+                                isDark={isDark}
+                                mono
+                              />
+                            </span>
+                          ) : (
+                            <span
+                              className={`shrink-0 cursor-help whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${vm.cls}`}
+                            >
+                              {vm.label}
+                            </span>
+                          )}
                         </AppTooltip>
-                      )}
-                      <AppTooltip isDark={isDark} content={vm.tip}>
-                        <span
-                          className={`shrink-0 cursor-help whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${vm.cls}`}
-                        >
-                          {vm.label}
-                        </span>
-                      </AppTooltip>
+                      </div>
                     </div>
+
+                    {isExpanded && (
+                      <div
+                        className={`border-t px-4 py-2.5 text-xs ${dividerCls} ${subtleCls}`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={textMuted}>完整探测目标：</span>
+                              <span className="select-text break-all font-mono text-xs">
+                                {maskRelayHost(ag.target_url || ag.target_host, privacyMask)}
+                              </span>
+                            </div>
+                            <div className={`select-text leading-relaxed ${textSecondary}`}>
+                              {maskedDetail}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyText(
+                                ag.tool_id,
+                                `${ag.display_name} | ${targetText} | ${exitText} | ${maskedDetail}`,
+                              )
+                            }
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${ghostBtnCls}`}
+                          >
+                            {copiedKey === ag.tool_id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-500" />
+                                <span>已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>复制诊断</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </AppTooltip>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
@@ -917,11 +1125,20 @@ export function NetworkPage({
                         </div>
                       </div>
                     </div>
-                    <span
-                      className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${pillCls}`}
-                    >
-                      {statusText}
-                    </span>
+                    {info.tone === "fast" ? (
+                      <StatusDot
+                        tone="ok"
+                        label={statusText}
+                        isDark={isDark}
+                        mono
+                      />
+                    ) : (
+                      <span
+                        className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${pillCls}`}
+                      >
+                        {statusText}
+                      </span>
+                    )}
                   </div>
                 </AppTooltip>
               );
@@ -1024,26 +1241,29 @@ function EgressChannelCard({
                 >
                   {countryTagText(info.country_code)}
                 </span>
-                <span
-                  className={`rounded px-2 py-0.5 text-xs font-semibold ${(() => {
-                    const reg = getEgressRegionStatus(info);
-                    if (reg.tone === "warn") {
-                      return isDark
-                        ? "bg-amber-400/15 text-amber-300"
-                        : "bg-amber-100 text-amber-800";
-                    }
-                    if (reg.tone === "ok") {
-                      return isDark
-                        ? "bg-emerald-400/15 text-emerald-300"
-                        : "bg-emerald-100 text-emerald-800";
-                    }
-                    return isDark
-                      ? "bg-white/[0.07] text-zinc-300"
-                      : "bg-zinc-200/80 text-zinc-600";
-                  })()}`}
-                >
-                  {getEgressRegionStatus(info).label}
-                </span>
+                {(() => {
+                  const reg = getEgressRegionStatus(info);
+                  if (reg.tone === "ok") {
+                    return (
+                      <StatusDot tone="ok" label={reg.label} isDark={isDark} />
+                    );
+                  }
+                  return (
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
+                        reg.tone === "warn"
+                          ? isDark
+                            ? "bg-amber-400/15 text-amber-300"
+                            : "bg-amber-100 text-amber-800"
+                          : isDark
+                            ? "bg-white/[0.07] text-zinc-300"
+                            : "bg-zinc-200/80 text-zinc-600"
+                      }`}
+                    >
+                      {reg.label}
+                    </span>
+                  );
+                })()}
               </div>
             </div>
           </div>

@@ -7,8 +7,9 @@ use crate::repair::guard::{
 };
 use crate::repair::mcp_codec::{escape_for_cst_string, redact_sensitive_diff};
 use crate::repair::snapshot::{
-    atomic_write_bytes, create_snapshot_with_diffs, record_after_fingerprints_in,
-    rollback_snapshot_verified, rollback_snapshot_with_platform_force_in,
+    atomic_write_bytes, create_snapshot_with_diffs, create_snapshot_with_diffs_in,
+    record_after_fingerprints_in, rollback_snapshot_verified,
+    rollback_snapshot_with_platform_force_in, update_snapshot_audit_in,
 };
 use crate::rules::{app_data_dir, expand_path_vars};
 use crate::scanner::agent::find_executable_in_path;
@@ -1221,11 +1222,36 @@ pub fn run_dsh_plugin_cli(profile: &str, args: &[String]) -> Result<DshCliResult
     })
 }
 
-/// 安全移除本地插件文件/目录至回收站/隔离区（归入操作审计记录，不提供伪回滚）
+/// 安全移除本地插件文件/目录至回收站/隔离区（写前强制落盘审计快照，归入操作审计记录）
 pub fn trash_local_plugin_path(
     plugin_name: &str,
     path: &Path,
     platform: &dyn PlatformAdapter,
+) -> Result<String> {
+    let mut allowed_roots = vec![
+        claude_dir().join("plugins"),
+        opencode_config_dir().join("plugins"),
+        pi_agent_dir().join("extensions"),
+        pi_agent_dir().join("plugins"),
+    ];
+    if let Ok(cwd) = std::env::current_dir() {
+        allowed_roots.push(cwd.join(".pi").join("extensions"));
+    }
+    trash_local_plugin_path_in(
+        plugin_name,
+        path,
+        platform,
+        &app_data_dir().join("snapshots"),
+        &allowed_roots,
+    )
+}
+
+pub fn trash_local_plugin_path_in(
+    plugin_name: &str,
+    path: &Path,
+    platform: &dyn PlatformAdapter,
+    snapshots_root: &Path,
+    allowed_roots: &[PathBuf],
 ) -> Result<String> {
     assert_safe_plugin_target_path(path)?;
     if let Ok(md) = fs::symlink_metadata(path) {
@@ -1239,15 +1265,6 @@ pub fn trash_local_plugin_path(
 
     let canonical_target =
         fs::canonicalize(path).with_context(|| format!("无法解析插件路径: {}", path.display()))?;
-    let mut allowed_roots = vec![
-        claude_dir().join("plugins"),
-        opencode_config_dir().join("plugins"),
-        pi_agent_dir().join("extensions"),
-        pi_agent_dir().join("plugins"),
-    ];
-    if let Ok(cwd) = std::env::current_dir() {
-        allowed_roots.push(cwd.join(".pi").join("extensions"));
-    }
     let in_allowed_root = allowed_roots
         .iter()
         .filter_map(|r| fs::canonicalize(r).ok())
@@ -1263,17 +1280,53 @@ pub fn trash_local_plugin_path(
         assert_dir_contains_no_protected_files(&canonical_target)?;
     }
 
+    // 写前强制快照：任何文件移入回收站前先写审计快照，失败则中止
     let fp = compute_text_fingerprint(format!("trash://{}", path.display()), plugin_name);
-    let dest_opt = platform.move_to_safe_trash(path)?;
+    let pre_diff = FileDiff {
+        target_uri: format!("trash://{}", path.display()),
+        value_kind_hint: Some("系统回收站 / 隔离区（待执行）".to_string()),
+        before: format!("{}（准备移入回收站）", path.display()),
+        after: String::new(),
+        existed: Some(true),
+    };
+    let receipt = create_snapshot_with_diffs_in(
+        snapshots_root,
+        "plugin_trash",
+        &format!("准备安全移除本地插件「{plugin_name}」至回收站"),
+        vec![fp],
+        &[],
+        &[pre_diff],
+    )
+    .context("创建本地插件清理前审计快照失败，已中止移除")?;
+    let snapshot_id = receipt.snapshot_id().to_string();
+
+    let dest_opt = match platform.move_to_safe_trash(path) {
+        Ok(dest) => dest,
+        Err(e) => {
+            let _ = update_snapshot_audit_in(
+                snapshots_root,
+                &snapshot_id,
+                &format!("安全移除本地插件「{plugin_name}」失败（原路径未移动）"),
+                &[FileDiff {
+                    target_uri: format!("trash://{}", path.display()),
+                    value_kind_hint: Some("移除失败".to_string()),
+                    before: path.display().to_string(),
+                    after: format!("失败: {e}"),
+                    existed: Some(true),
+                }],
+            );
+            return Err(e);
+        }
+    };
+
     let note = match dest_opt {
         Some(q) => format!("{} -> 隔离区 {}", path.display(), q.display()),
         None => format!("{} -> 系统回收站", path.display()),
     };
-    let receipt = create_snapshot_with_diffs(
-        "plugin_trash",
+    let _ = update_snapshot_audit_in(
+        snapshots_root,
+        &snapshot_id,
         &format!("安全移除本地插件「{plugin_name}」至回收站"),
-        vec![fp],
-        &[],
         &[FileDiff {
             target_uri: format!("trash://{}", path.display()),
             value_kind_hint: Some("系统回收站 / 隔离区".to_string()),
@@ -1281,6 +1334,6 @@ pub fn trash_local_plugin_path(
             after: String::new(),
             existed: Some(true),
         }],
-    )?;
-    Ok(receipt.snapshot_id().to_string())
+    );
+    Ok(snapshot_id)
 }

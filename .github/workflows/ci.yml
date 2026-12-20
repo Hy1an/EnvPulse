@@ -1,6 +1,14 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
   pull_request:
     branches: [main]
     paths-ignore:
@@ -34,14 +42,15 @@ jobs:
       fmt: ${{ steps.filter.outputs.fmt }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
       - uses: dorny/paths-filter@v3
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         id: filter
         with:
           filters: |
             frontend:
               - 'apps/desktop/src/**'
+              - 'apps/desktop/tests/**'
               - 'apps/desktop/index.html'
               - 'apps/desktop/package.json'
               - 'apps/desktop/pnpm-lock.yaml'
@@ -91,6 +100,9 @@ jobs:
 
       - name: TypeScript typecheck
         run: pnpm --dir apps/desktop exec tsc --noEmit
+
+      - name: Run frontend unit & property tests
+        run: pnpm --dir apps/desktop test
 
       - name: Vite production build
         run: pnpm --dir apps/desktop build

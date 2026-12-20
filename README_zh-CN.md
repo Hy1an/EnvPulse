@@ -39,7 +39,7 @@ EnvPulse 是面向多 AI Agent 本地开发工作站的轻量环境诊断与资�
 
 | 能力域 | 核心功能 | 安全护栏 |
 | :--- | :--- | :--- |
-| **安全清理与 PATH** | `uv`/`pnpm`/`npm`/`pip`/`Bun` 缓存与孤儿扫描（硬链接 `FileIndex`/`inode` 去重）；清理前支持零写入只读预览（逐路径阻断原因、预计释放空间）；持久化 vs 真实 `PATH` 对比与用户级清理。 | 仅回收站 / 隔离区；强制保留 `REG_EXPAND_SZ` 与 `%VAR%`。 |
+| **安全清理与 PATH** | `uv`/`pnpm`/`npm`/`pip`/`Bun` 缓存与孤儿扫描（硬链接 `FileIndex`/`inode` 去重）；清理前支持零写入只读预览*（已在 `main` / 下个版本提供）*；持久化 vs 真实 `PATH` 对比与用户级清理。 | 仅回收站 / 隔离区；强制保留 `REG_EXPAND_SZ` 与 `%VAR%`。 |
 | **运行依赖就绪诊断** | 检查 Node.js `>=18`、pnpm、Python、uv/uvx、Git、Windows Git Bash、PowerShell 执行策略、全局 bin `PATH`、MCP 启动命令与 Agent 就绪度。 | 凭据仅查存在性不读明文；`RemoteSigned` 修复限于 `CurrentUser` 并留审计快照。 |
 | **MCP & Skills 同步** | 单源去重无损同步 Codex、OpenCode、Claude Code、Gemini CLI 配置（`toml_edit`/`jsonc-parser`）；共享 Skill 通过 NTFS Junction / Symlink 零拷贝分发与哈希漂移检测。 | CST 无损保留注释；写前 Diff + TOCTOU + 自动回滚。 |
 | **插件生态治理** | **DSH**（按 Profile 管理 `cordis.patch.yml`）、**Pi Extensions**、**OpenCode**、**Claude Code** 插件盘点、健康检查与无损启停。 | 硬拒绝 `cordis.yml` 与 `.credentials*`；委托 `dsh plugin` CLI 前先建快照。 |

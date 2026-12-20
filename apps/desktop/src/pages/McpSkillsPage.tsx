@@ -2,12 +2,17 @@ import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
+  AlertTriangle,
   ArrowUpRight,
+  Check,
   FolderOpen,
   FolderSearch,
   KeyRound,
   Layers,
   Link2,
+  Lock,
+  Minus,
+  Plus,
 } from "lucide-react";
 import { BrandIcon } from "../components/BrandIcon";
 import { DiffPreviewModal } from "../components/DiffPreviewModal";
@@ -18,6 +23,7 @@ import {
   GlossaryTerm,
   iconBoxCls,
   NoticeBanner,
+  StatusDot,
 } from "../components/Visuals";
 import type {
   CanonicalMcpSpec,
@@ -739,10 +745,10 @@ export function McpSkillsPage({
 
       {/* MCP 区域 */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-[15px] font-semibold">MCP Server 跨端分发</h3>
           <span className={`text-xs ${textMuted}`}>
-            点击胶囊可一键同步/移除（仅对 Full 支持 Agent 开放写入）
+            点击矩阵单元格即可同步或移除（仅对 Full 支持 Agent 开放写入）
           </span>
         </div>
 
@@ -756,139 +762,210 @@ export function McpSkillsPage({
               未找到匹配 “{searchQuery}” 的 MCP Server。
             </div>
           ) : (
-            <div className={`${cardCls} divide-y ${dividerCls}`}>
-              {filteredMergedMcps.map((entry) => {
-                const st = mcpStatusMeta(entry.worstStatus, isDark);
-                const missingEnvMatch = Array.from(entry.byAgent.values()).find(
-                  (m) =>
-                    m.status === "MissingEnv" &&
-                    fullSupportAgentIds.has(m.agent_id),
-                );
-
-              return (
-                <div
-                  key={entry.server_name}
-                  className="flex flex-col gap-3 px-4 py-3.5 text-xs lg:flex-row lg:items-center lg:justify-between"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold">
-                        {entry.server_name}
-                      </span>
-                      <AppTooltip
-                        isDark={isDark}
-                        content={mcpStatusTip(
-                          entry.worstStatus,
-                          entry.sample.detail,
-                        )}
+            <div className={`${cardCls} overflow-x-auto`}>
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr
+                    className={`border-b text-xs font-semibold ${dividerCls} ${subtleCls} ${textMuted}`}
+                  >
+                    <th className="min-w-[260px] px-4 py-2.5 font-semibold">
+                      MCP Server / 入口
+                    </th>
+                    {installedAgents.map((ag) => (
+                      <th
+                        key={ag.id}
+                        className="w-[96px] px-2 py-2.5 text-center font-semibold"
                       >
-                        <span
-                          className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${st.cls}`}
-                        >
-                          {st.label}
-                        </span>
-                      </AppTooltip>
-                      {missingEnvMatch && (
                         <AppTooltip
                           isDark={isDark}
-                          content="打开安全填表弹窗并生成 Diff 预览，写入前自动备份快照，支持一键回滚。"
+                          content={`${ag.name}（${ag.support === "Full" ? "支持双向同步" : "仅只读探测"}）`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => handleOpenPatchEnv(missingEnvMatch)}
-                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
-                          >
-                            <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                            <span>补全环境变量</span>
-                          </button>
-                        </AppTooltip>
-                      )}
-                      {entry.worstStatus !== "Healthy" && (
-                        <AppTooltip
-                          isDark={isDark}
-                          content={`打开配置文件所在位置：${maskPath(entry.sample.config_path, privacyMask)}`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void revealItemInDir(entry.sample.config_path).catch(
-                                (e) => setActionErr(`打开配置失败：${String(e)}`),
-                              )
-                            }
-                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
-                          >
-                            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                            <span>打开配置</span>
-                          </button>
-                        </AppTooltip>
-                      )}
-                    </div>
-                    <div
-                      className={`select-text truncate font-mono text-xs ${textMuted}`}
-                      title={maskPath(entry.command_or_url || "-", privacyMask)}
-                    >
-                      {maskPath(entry.command_or_url || "-", privacyMask)}
-                    </div>
-                  </div>
-
-                  {/* 右侧：可点击的 Agent 品牌图标胶囊 */}
-                  <div className="flex flex-wrap items-center gap-1.5 lg:max-w-[55%] lg:justify-end">
-                    {installedAgents.map((ag) => {
-                      const match = entry.byAgent.get(ag.id);
-                      const isHealthy = match?.status === "Healthy";
-                      const isWarn = match && match.status !== "Healthy";
-                      const canWrite = ag.support === "Full";
-
-                      const dotCls = isHealthy
-                        ? "bg-emerald-400"
-                        : isWarn
-                          ? "bg-amber-400"
-                          : isDark
-                            ? "bg-zinc-600"
-                            : "bg-zinc-300";
-
-                      const tooltip = match
-                        ? `${ag.name} · ${match.detail}\n配置: ${maskPath(
-                            match.config_path,
-                            privacyMask,
-                          )}${canWrite ? "\n点击从该 Agent 移除" : "\n仅只读（非 Full 支持）"}`
-                        : `${ag.name} · 未接入此 MCP${
-                            canWrite ? "\n点击一键同步至此 Agent" : "\n仅只读（非 Full 支持）"
-                          }`;
-
-                      return (
-                        <AppTooltip key={ag.id} isDark={isDark} content={tooltip}>
-                          <button
-                            type="button"
-                            disabled={!canWrite}
-                            onClick={() => void handleToggleMcpAgent(entry, ag)}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition ${
-                              canWrite ? "cursor-pointer" : "cursor-not-allowed"
-                            } ${
-                              match
-                                ? isDark
-                                  ? "border-white/[0.12] bg-[#1C2028] text-zinc-200 hover:border-white/[0.25]"
-                                  : "border-zinc-300/80 bg-white text-zinc-800 hover:border-zinc-500"
-                                : isDark
-                                  ? "border-white/[0.04] bg-white/[0.02] text-zinc-500 opacity-55 hover:opacity-90"
-                                  : "border-zinc-200/60 bg-zinc-50 text-zinc-400 opacity-65 hover:opacity-95"
-                            }`}
-                          >
-                            <BrandIcon id={ag.id} name={ag.name} size={16} />
-                            <span className="text-xs font-semibold">
+                          <div className="mx-auto flex max-w-[90px] flex-col items-center gap-1">
+                            <BrandIcon id={ag.id} name={ag.name} size={17} />
+                            <span className="w-full truncate text-xs">
                               {ag.name}
                             </span>
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${dotCls}`}
-                            />
-                          </button>
+                          </div>
                         </AppTooltip>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className={`divide-y ${dividerCls}`}>
+                  {filteredMergedMcps.map((entry) => {
+                    const st = mcpStatusMeta(entry.worstStatus, isDark);
+                    const missingEnvMatch = Array.from(
+                      entry.byAgent.values(),
+                    ).find(
+                      (m) =>
+                        m.status === "MissingEnv" &&
+                        fullSupportAgentIds.has(m.agent_id),
+                    );
+
+                    return (
+                      <tr
+                        key={entry.server_name}
+                        className={`transition-colors ${
+                          isDark ? "hover:bg-white/[0.02]" : "hover:bg-zinc-50/75"
+                        }`}
+                      >
+                        <td className="px-4 py-3 align-middle">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold">
+                                {entry.server_name}
+                              </span>
+                              <AppTooltip
+                                isDark={isDark}
+                                content={mcpStatusTip(
+                                  entry.worstStatus,
+                                  entry.sample.detail,
+                                )}
+                              >
+                                {entry.worstStatus === "Healthy" ? (
+                                  <span className="cursor-help">
+                                    <StatusDot
+                                      tone="ok"
+                                      label={st.label}
+                                      isDark={isDark}
+                                    />
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`shrink-0 cursor-help whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${st.cls}`}
+                                  >
+                                    {st.label}
+                                  </span>
+                                )}
+                              </AppTooltip>
+                              {missingEnvMatch && (
+                                <AppTooltip
+                                  isDark={isDark}
+                                  content="打开安全填表弹窗并生成 Diff 预览，写入前自动备份快照，支持一键回滚。"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenPatchEnv(missingEnvMatch)
+                                    }
+                                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                                  >
+                                    <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                                    <span>补全环境变量</span>
+                                  </button>
+                                </AppTooltip>
+                              )}
+                              {entry.worstStatus !== "Healthy" && (
+                                <AppTooltip
+                                  isDark={isDark}
+                                  content={`打开配置文件所在位置：${maskPath(entry.sample.config_path, privacyMask)}`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void revealItemInDir(
+                                        entry.sample.config_path,
+                                      ).catch((e) =>
+                                        setActionErr(
+                                          `打开配置失败：${String(e)}`,
+                                        ),
+                                      )
+                                    }
+                                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                                  >
+                                    <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                                    <span>打开配置</span>
+                                  </button>
+                                </AppTooltip>
+                              )}
+                            </div>
+                            <div
+                              className={`max-w-[460px] select-text truncate font-mono text-xs ${textMuted}`}
+                              title={maskPath(
+                                entry.command_or_url || "-",
+                                privacyMask,
+                              )}
+                            >
+                              {maskPath(
+                                entry.command_or_url || "-",
+                                privacyMask,
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
+                        {installedAgents.map((ag) => {
+                          const match = entry.byAgent.get(ag.id);
+                          const isHealthy = match?.status === "Healthy";
+                          const isWarn = Boolean(
+                            match && match.status !== "Healthy",
+                          );
+                          const canWrite = ag.support === "Full";
+
+                          const tooltip = match
+                            ? `${ag.name} · ${match.detail}\n配置: ${maskPath(
+                                match.config_path,
+                                privacyMask,
+                              )}${canWrite ? "\n点击从该 Agent 移除" : "\n仅只读（非 Full 支持）"}`
+                            : `${ag.name} · 未接入此 MCP${
+                                canWrite
+                                  ? "\n点击一键同步至此 Agent"
+                                  : "\n仅只读（非 Full 支持）"
+                              }`;
+
+                          return (
+                            <td
+                              key={ag.id}
+                              className="px-2 py-3 text-center align-middle"
+                            >
+                              <AppTooltip isDark={isDark} content={tooltip}>
+                                <button
+                                  type="button"
+                                  disabled={!canWrite}
+                                  onClick={() =>
+                                    void handleToggleMcpAgent(entry, ag)
+                                  }
+                                  className={`mx-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                                    canWrite
+                                      ? "cursor-pointer"
+                                      : "cursor-not-allowed opacity-60"
+                                  } ${
+                                    isHealthy
+                                      ? isDark
+                                        ? "border-[#30CCA4]/30 bg-[#30CCA4]/14 text-[#73DEC0] hover:border-rose-400/40 hover:bg-rose-400/12 hover:text-rose-300"
+                                        : "border-[#1F9E78]/25 bg-[#1F9E78]/10 text-[#157558] hover:border-rose-400/40 hover:bg-rose-50 hover:text-rose-600"
+                                      : isWarn
+                                        ? isDark
+                                          ? "border-amber-400/35 bg-amber-400/14 text-amber-300 hover:border-amber-400/60"
+                                          : "border-amber-400/50 bg-amber-50 text-amber-700 hover:border-amber-500"
+                                        : canWrite
+                                          ? isDark
+                                            ? "border-dashed border-white/[0.12] bg-transparent text-zinc-500 hover:border-[#5A84EB]/60 hover:bg-[#5A84EB]/10 hover:text-[#9BB8F7]"
+                                            : "border-dashed border-zinc-300 bg-transparent text-zinc-400 hover:border-[#3A62C4]/60 hover:bg-[#3A62C4]/[0.06] hover:text-[#3A62C4]"
+                                          : isDark
+                                            ? "border-transparent bg-transparent text-zinc-600"
+                                            : "border-transparent bg-transparent text-zinc-300"
+                                  }`}
+                                >
+                                  {isHealthy ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ) : isWarn ? (
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                  ) : canWrite ? (
+                                    <Plus className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Minus className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </AppTooltip>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )
         ) : filteredAgentMcps.length === 0 ? (
@@ -1040,295 +1117,354 @@ export function McpSkillsPage({
             </div>
           </div>
         ) : (
-          <div className={`${cardCls} divide-y ${dividerCls} px-4`}>
-            {groupedSkills.map(([skillName, instances]) => {
-              const inShared = sharedSkillNames.has(skillName);
-              const sharedEntry = sharedSkills.find((s) => s.name === skillName);
-              const hasDrift = instances.some((s) => s.version_drifted);
-              const writableInstances = instances.filter(isSkillWritableForLink);
-              const writableStandaloneCount = writableInstances.filter(
-                (s) => !s.is_link,
-              ).length;
-              const writableShaSet = new Set(
-                writableInstances
-                  .map((s) => s.content_sha256)
-                  .filter((sha): sha is string => Boolean(sha)),
-              );
-              const sampleSha =
-                sharedEntry?.content_sha256 ??
-                instances.find((s) => s.content_sha256)?.content_sha256 ??
-                null;
-              const promoteCandidate =
-                instances.find((s) => !isSkillReadOnly(s)) ?? null;
-              const canUnify =
-                writableInstances.length > 0 &&
-                (writableShaSet.size > 1 || writableStandaloneCount > 1);
-
-              return (
-                <div
-                  key={skillName}
-                  className="flex flex-col gap-3 py-3 text-xs lg:flex-row lg:items-center lg:justify-between"
-                >
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-semibold">
-                        {skillName}
-                      </span>
-                      {inShared && (
-                        <AppTooltip
-                          isDark={isDark}
-                          content="已纳管至共享 Skills 资产库，可通过符号链接 / NTFS 联接同步分发至各 Agent，修改一处全端生效。"
-                        >
-                          <span
-                            className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${
-                              isDark
-                                ? "bg-emerald-400/15 text-emerald-300"
-                                : "bg-emerald-100 text-emerald-800"
-                            }`}
-                          >
-                            已入共享库
-                          </span>
-                        </AppTooltip>
-                      )}
-                      {sampleSha && (
-                        <AppTooltip
-                          isDark={isDark}
-                          content="基于目录内全部文件规范化计算的内容 SHA-256 摘要，用于精准比对各 Agent 下副本是否一致。"
-                        >
-                          <span
-                            className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 font-mono text-xs ${subtleCls} ${textSecondary}`}
-                          >
-                            #{sampleSha.slice(0, 8)}
-                          </span>
-                        </AppTooltip>
-                      )}
-                      {hasDrift && (
-                        <AppTooltip
-                          isDark={isDark}
-                          content="检测到部分 Agent 目录下的同名 Skill 内容哈希不一致（版本分叉），可点击右侧「统一为共享链接」一键对齐。"
-                        >
-                          <span
-                            className={`shrink-0 cursor-help whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${
-                              isDark
-                                ? "bg-amber-400/15 text-amber-300"
-                                : "bg-amber-100 text-amber-800"
-                            }`}
-                          >
-                            <GlossaryTerm term="版本漂移" isDark={isDark} />
-                          </span>
-                        </AppTooltip>
-                      )}
-                      {!inShared && promoteCandidate && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleSkillAction(
-                              "promote",
-                              skillName,
-                              undefined,
-                              promoteCandidate.path,
-                            )
-                          }
-                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
-                        >
-                          <ArrowUpRight className="h-3 w-3 shrink-0" />
-                          <span>导入共享库</span>
-                        </button>
-                      )}
-                      {canUnify && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const baselinePool = instances.filter(
-                                (s) => !isSkillReadOnly(s),
-                              );
-                              setUnifyModal({
-                                skillName,
-                                candidates: baselinePool,
-                                selectedBaselinePath:
-                                  sharedEntry?.path ?? baselinePool[0].path,
-                              });
-                            }}
-                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs font-semibold ${primaryBtnCls}`}
-                          >
-                            <Link2 className="h-3 w-3 shrink-0" />
-                            <span>统一为共享链接</span>
-                          </button>
-                        )}
-                    </div>
-
-                    <div className={`flex flex-wrap gap-2 text-xs ${textMuted}`}>
-                      {instances.map((sk, idx) => {
-                        const ro = isSkillReadOnly(sk);
-                        const roReason = ro ? getSkillReadOnlyReason(sk) : "";
-                        return (
-                          <span
-                            key={idx}
-                            className="inline-flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <span>{sk.agent_name}</span>
-                            <span
-                              className={`whitespace-nowrap rounded px-1 ${
-                                sk.broken_link
-                                  ? isDark
-                                    ? "bg-red-400/15 text-red-300"
-                                    : "bg-red-50 text-red-700"
-                                  : sk.is_link
-                                    ? isDark
-                                      ? "bg-sky-400/15 text-sky-300"
-                                      : "bg-sky-50 text-sky-700"
-                                    : subtleCls
-                              }`}
-                            >
-                              {sk.broken_link ? (
-                                "断链"
-                              ) : sk.is_link ? (
-                                <>
-                                  <GlossaryTerm term="Junction" isDark={isDark} />/Symlink
-                                </>
-                              ) : (
-                                "独立副本"
-                              )}
-                            </span>
-                            {ro && (
-                              <AppTooltip isDark={isDark} content={`${roReason}\n${maskPath(sk.path, privacyMask)}`}>
-                                <span
-                                  className={`cursor-help whitespace-nowrap rounded px-1 ${
-                                    isDark
-                                      ? "bg-white/[0.06] text-zinc-400"
-                                      : "bg-zinc-200/80 text-zinc-600"
-                                  }`}
-                                >
-                                  只读
-                                </span>
-                              </AppTooltip>
-                            )}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* 右侧：Agent 链接状态胶囊（点击建链/拆链/修复断链） */}
-                  <div className="flex flex-wrap items-center gap-1.5 lg:max-w-[55%] lg:justify-end">
-                    {skillCapableAgents.map((ag) => {
-                      const slot = resolveAgentSkillSlot(instances, ag.id);
-                      const inst = slot.instance;
-                      const isInstReadOnly = Boolean(
-                        inst && !isSkillWritableForLink(inst),
-                      );
-                      const isBrokenLink = Boolean(inst?.is_link && inst.broken_link);
-                      const isLinked = Boolean(inst?.is_link && !inst.broken_link);
-                      const isStandalone = Boolean(inst && !inst.is_link);
-                      const canClick =
-                        !slot.hasAmbiguousWritable &&
-                        !isInstReadOnly &&
-                        (isLinked ||
-                          isBrokenLink ||
-                          (inShared && !inst) ||
-                          (inShared && isStandalone));
-
-                      const dotCls = isBrokenLink
-                        ? "bg-red-400"
-                        : isInstReadOnly
-                          ? isDark
-                            ? "bg-zinc-500"
-                            : "bg-zinc-400"
-                          : isLinked
-                            ? "bg-sky-400"
-                            : isStandalone
-                              ? "bg-emerald-400"
-                              : isDark
-                                ? "bg-zinc-600"
-                                : "bg-zinc-300";
-
-                      const tip = slot.hasAmbiguousWritable
-                        ? `${ag.name} · 检测到多个可写同名目录\n请切换至「按 Agent 视图」核对目标路径`
-                        : isInstReadOnly && inst
-                          ? `${ag.name} · ${getSkillReadOnlyReason(inst)}\n路径：${maskPath(inst.path, privacyMask)}\n（不会修改默认 skills 目录）`
-                          : isBrokenLink
-                            ? `${ag.name} · 链接已断裂（目标缺失）${
-                                inShared
-                                  ? "\n点击重新链接至共享源库（或先拆链清理）"
-                                  : "\n点击安全移除失效断链"
-                              }`
-                            : isLinked
-                              ? `${ag.name} · 已通过链接复用\n点击安全解除链接（共享源库不受影响）`
-                              : isStandalone
-                                ? `${ag.name} · 独立副本${
-                                    inShared
-                                      ? "\n点击备份旧副本并切换为共享链接"
-                                      : "\n请先点击左侧「导入共享库」"
-                                  }`
-                                : `${ag.name} · 未安装此 Skill${
-                                    inShared
-                                      ? "\n点击通过链接零拷贝接入"
-                                      : "\n请先导入共享库"
-                                  }`;
-
-                      return (
-                        <AppTooltip key={ag.id} isDark={isDark} content={tip}>
-                          <button
-                            type="button"
-                            disabled={!canClick}
-                            onClick={() => {
-                              if (!canClick) return;
-                              if (isBrokenLink) {
-                                void handleSkillAction(
-                                  inShared ? "link" : "unlink",
-                                  skillName,
-                                  ag.id,
-                                  undefined,
-                                  inst?.path,
-                                );
-                              } else if (isLinked) {
-                                void handleSkillAction(
-                                  "unlink",
-                                  skillName,
-                                  ag.id,
-                                  undefined,
-                                  inst?.path,
-                                );
-                              } else if (inShared) {
-                                void handleSkillAction(
-                                  "link",
-                                  skillName,
-                                  ag.id,
-                                  undefined,
-                                  inst?.path,
-                                );
-                              }
-                            }}
-                            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
-                              canClick ? "cursor-pointer" : "cursor-not-allowed"
-                            } ${
-                              inst
-                                ? isDark
-                                  ? "border-white/[0.12] bg-[#1C2028] text-zinc-200 hover:border-white/[0.25]"
-                                  : "border-zinc-300/80 bg-white text-zinc-800 hover:border-zinc-500"
-                                : isDark
-                                  ? "border-white/[0.04] bg-white/[0.02] text-zinc-500 opacity-55 hover:opacity-90"
-                                  : "border-zinc-200/60 bg-zinc-50 text-zinc-400 opacity-65 hover:opacity-95"
-                            }`}
-                          >
-                            <BrandIcon id={ag.id} name={ag.name} size={16} />
-                            <span className="text-xs font-semibold">
+          <div className={`${cardCls} overflow-hidden`}>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr
+                    className={`border-b text-xs font-semibold ${dividerCls} ${subtleCls} ${textMuted}`}
+                  >
+                    <th className="min-w-[260px] px-4 py-2.5 font-semibold">
+                      Skill 名称 · 指纹与共享状态
+                    </th>
+                    {skillCapableAgents.map((ag) => (
+                      <th
+                        key={ag.id}
+                        className="w-[96px] px-2 py-2.5 text-center font-semibold"
+                      >
+                        <AppTooltip isDark={isDark} content={ag.name}>
+                          <div className="mx-auto flex max-w-[90px] flex-col items-center gap-1">
+                            <BrandIcon id={ag.id} name={ag.name} size={17} />
+                            <span className="w-full truncate text-xs">
                               {ag.name}
                             </span>
-                            {isLinked && (
-                              <Link2 className="h-2.5 w-2.5 text-sky-400" />
-                            )}
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${dotCls}`}
-                            />
-                          </button>
+                          </div>
                         </AppTooltip>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className={`divide-y ${dividerCls}`}>
+                  {groupedSkills.map(([skillName, instances]) => {
+                    const inShared = sharedSkillNames.has(skillName);
+                    const sharedEntry = sharedSkills.find(
+                      (s) => s.name === skillName,
+                    );
+                    const hasDrift = instances.some((s) => s.version_drifted);
+                    const writableInstances = instances.filter(
+                      isSkillWritableForLink,
+                    );
+                    const writableStandaloneCount = writableInstances.filter(
+                      (s) => !s.is_link,
+                    ).length;
+                    const writableShaSet = new Set(
+                      writableInstances
+                        .map((s) => s.content_sha256)
+                        .filter((sha): sha is string => Boolean(sha)),
+                    );
+                    const sampleSha =
+                      sharedEntry?.content_sha256 ??
+                      instances.find((s) => s.content_sha256)?.content_sha256 ??
+                      null;
+                    const promoteCandidate =
+                      instances.find((s) => !isSkillReadOnly(s)) ?? null;
+                    const canUnify =
+                      writableInstances.length > 0 &&
+                      (writableShaSet.size > 1 || writableStandaloneCount > 1);
+                    const hasBrokenAny = instances.some((s) => s.broken_link);
+                    const linkedCount = instances.filter(
+                      (s) => s.is_link && !s.broken_link,
+                    ).length;
+                    const readOnlyCount = instances.filter(isSkillReadOnly).length;
+
+                    return (
+                      <tr
+                        key={skillName}
+                        className={`transition-colors ${
+                          isDark ? "hover:bg-white/[0.02]" : "hover:bg-zinc-50/75"
+                        }`}
+                      >
+                        <td className="px-4 py-2.5 align-middle">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold">
+                                {skillName}
+                              </span>
+                              {sampleSha && (
+                                <AppTooltip
+                                  isDark={isDark}
+                                  content="基于目录内全部文件规范化计算的内容 SHA-256 摘要，用于精准比对各 Agent 下副本是否一致。"
+                                >
+                                  <span
+                                    className={`shrink-0 cursor-help font-mono text-xs ${textMuted}`}
+                                  >
+                                    #{sampleSha.slice(0, 8)}
+                                  </span>
+                                </AppTooltip>
+                              )}
+                              {inShared && (
+                                <AppTooltip
+                                  isDark={isDark}
+                                  content="已纳管至共享 Skills 资产库，可通过符号链接 / NTFS 联接同步分发至各 Agent，修改一处全端生效。"
+                                >
+                                  <span className="cursor-help">
+                                    <StatusDot
+                                      tone="ok"
+                                      label="共享库"
+                                      isDark={isDark}
+                                    />
+                                  </span>
+                                </AppTooltip>
+                              )}
+                              {hasDrift && (
+                                <AppTooltip
+                                  isDark={isDark}
+                                  content="检测到部分 Agent 目录下的同名 Skill 内容哈希不一致（版本分叉），可点击「统一为共享链接」一键对齐。"
+                                >
+                                  <span
+                                    className={`shrink-0 cursor-help whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${
+                                      isDark
+                                        ? "bg-amber-400/15 text-amber-300"
+                                        : "bg-amber-100 text-amber-800"
+                                    }`}
+                                  >
+                                    <GlossaryTerm
+                                      term="版本漂移"
+                                      isDark={isDark}
+                                    />
+                                  </span>
+                                </AppTooltip>
+                              )}
+                              {!inShared && promoteCandidate && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSkillAction(
+                                      "promote",
+                                      skillName,
+                                      undefined,
+                                      promoteCandidate.path,
+                                    )
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${ghostBtnCls}`}
+                                >
+                                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                                  <span>导入共享库</span>
+                                </button>
+                              )}
+                              {canUnify && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const baselinePool = instances.filter(
+                                      (s) => !isSkillReadOnly(s),
+                                    );
+                                    setUnifyModal({
+                                      skillName,
+                                      candidates: baselinePool,
+                                      selectedBaselinePath:
+                                        sharedEntry?.path ??
+                                        baselinePool[0].path,
+                                    });
+                                  }}
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${primaryBtnCls}`}
+                                >
+                                  <Link2 className="h-3.5 w-3.5 shrink-0" />
+                                  <span>统一链接</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div
+                              className={`flex flex-wrap items-center gap-2 text-xs ${textMuted}`}
+                            >
+                              <span>
+                                已部署 {instances.length} 端
+                                {linkedCount > 0
+                                  ? ` · 链接复用 ${linkedCount}`
+                                  : ""}
+                                {readOnlyCount > 0
+                                  ? ` · 只读 ${readOnlyCount}`
+                                  : ""}
+                              </span>
+                              {hasBrokenAny && (
+                                <span
+                                  className={
+                                    isDark ? "text-rose-300" : "text-rose-600"
+                                  }
+                                >
+                                  · 存在断链
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
+                        {skillCapableAgents.map((ag) => {
+                          const slot = resolveAgentSkillSlot(instances, ag.id);
+                          const inst = slot.instance;
+                          const isInstReadOnly = Boolean(
+                            inst && !isSkillWritableForLink(inst),
+                          );
+                          const isBrokenLink = Boolean(
+                            inst?.is_link && inst.broken_link,
+                          );
+                          const isLinked = Boolean(
+                            inst?.is_link && !inst.broken_link,
+                          );
+                          const isStandalone = Boolean(inst && !inst.is_link);
+                          const canClick =
+                            !slot.hasAmbiguousWritable &&
+                            !isInstReadOnly &&
+                            (isLinked ||
+                              isBrokenLink ||
+                              (inShared && !inst) ||
+                              (inShared && isStandalone));
+
+                          const tip = slot.hasAmbiguousWritable
+                            ? `${ag.name} · 检测到多个可写同名目录\n请切换至「按 Agent 视图」核对目标路径`
+                            : isInstReadOnly && inst
+                              ? `${ag.name} · ${getSkillReadOnlyReason(inst)}\n路径：${maskPath(inst.path, privacyMask)}\n（不会修改默认 skills 目录）`
+                              : isBrokenLink
+                                ? `${ag.name} · 链接已断裂（目标缺失）${
+                                    inShared
+                                      ? "\n点击重新链接至共享源库（或先拆链清理）"
+                                      : "\n点击安全移除失效断链"
+                                  }`
+                                : isLinked
+                                  ? `${ag.name} · 已通过 Junction/Symlink 复用\n点击安全解除链接（共享源库不受影响）`
+                                  : isStandalone
+                                    ? `${ag.name} · 独立副本${
+                                        inShared
+                                          ? "\n点击备份旧副本并切换为共享链接"
+                                          : "\n请先点击左侧「导入共享库」"
+                                      }`
+                                    : `${ag.name} · 未安装此 Skill${
+                                        inShared
+                                          ? "\n点击通过链接零拷贝接入"
+                                          : "\n请先导入共享库"
+                                      }`;
+
+                          return (
+                            <td
+                              key={ag.id}
+                              className="px-2 py-2.5 text-center align-middle"
+                            >
+                              <AppTooltip isDark={isDark} content={tip}>
+                                <button
+                                  type="button"
+                                  disabled={!canClick}
+                                  onClick={() => {
+                                    if (!canClick) return;
+                                    if (isBrokenLink) {
+                                      void handleSkillAction(
+                                        inShared ? "link" : "unlink",
+                                        skillName,
+                                        ag.id,
+                                        undefined,
+                                        inst?.path,
+                                      );
+                                    } else if (isLinked) {
+                                      void handleSkillAction(
+                                        "unlink",
+                                        skillName,
+                                        ag.id,
+                                        undefined,
+                                        inst?.path,
+                                      );
+                                    } else if (inShared) {
+                                      void handleSkillAction(
+                                        "link",
+                                        skillName,
+                                        ag.id,
+                                        undefined,
+                                        inst?.path,
+                                      );
+                                    }
+                                  }}
+                                  className={`mx-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                                    canClick
+                                      ? "cursor-pointer"
+                                      : "cursor-not-allowed"
+                                  } ${
+                                    isBrokenLink
+                                      ? isDark
+                                        ? "border-rose-400/35 bg-rose-400/14 text-rose-300 hover:border-rose-400/60"
+                                        : "border-rose-400/45 bg-rose-50 text-rose-600 hover:border-rose-500"
+                                      : isInstReadOnly
+                                        ? isDark
+                                          ? "border-white/[0.08] bg-white/[0.04] text-zinc-400"
+                                          : "border-zinc-200/80 bg-zinc-100/80 text-zinc-500"
+                                        : isLinked
+                                          ? isDark
+                                            ? "border-[#5A84EB]/35 bg-[#5A84EB]/15 text-[#9BB8F7] hover:border-rose-400/40 hover:bg-rose-400/12 hover:text-rose-300"
+                                            : "border-[#3A62C4]/30 bg-[#3A62C4]/10 text-[#2E50A6] hover:border-rose-400/40 hover:bg-rose-50 hover:text-rose-600"
+                                          : isStandalone
+                                            ? isDark
+                                              ? "border-[#30CCA4]/30 bg-[#30CCA4]/14 text-[#73DEC0] hover:border-[#5A84EB]/50"
+                                              : "border-[#1F9E78]/25 bg-[#1F9E78]/10 text-[#157558] hover:border-[#3A62C4]/50"
+                                            : canClick
+                                              ? isDark
+                                                ? "border-dashed border-white/[0.13] bg-transparent text-zinc-500 hover:border-[#5A84EB]/60 hover:bg-[#5A84EB]/10 hover:text-[#9BB8F7]"
+                                                : "border-dashed border-zinc-300 bg-transparent text-zinc-400 hover:border-[#3A62C4]/60 hover:bg-[#3A62C4]/[0.06] hover:text-[#3A62C4]"
+                                              : isDark
+                                                ? "border-transparent bg-transparent text-zinc-700"
+                                                : "border-transparent bg-transparent text-zinc-300"
+                                  }`}
+                                >
+                                  {isBrokenLink ? (
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                  ) : isInstReadOnly ? (
+                                    <Lock className="h-3 w-3" />
+                                  ) : isLinked ? (
+                                    <Link2 className="h-3.5 w-3.5" />
+                                  ) : isStandalone ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ) : canClick ? (
+                                    <Plus className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Minus className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </AppTooltip>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {/* 矩阵图例条 */}
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs ${dividerCls} ${subtleCls} ${textMuted}`}
+            >
+              <div className="flex flex-wrap items-center gap-3.5">
+                <span className="inline-flex items-center gap-1">
+                  <Link2 className="h-3 w-3 text-[#3A62C4] dark:text-[#7AA0F5]" />
+                  <span>
+                    <GlossaryTerm term="Junction" isDark={isDark} /> 共享链接
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Check className="h-3 w-3 text-[#1F9E78] dark:text-[#34D4A7]" />
+                  <span>独立副本</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Lock className="h-3 w-3 opacity-75" />
+                  <span>内置/只读</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Plus className="h-3 w-3 opacity-75" />
+                  <span>点击零拷贝接入</span>
+                </span>
+              </div>
+              <span className="tabular-nums">
+                共 {groupedSkills.length} 项 Skill · {skillCapableAgents.length}{" "}
+                个支持端
+              </span>
+            </div>
           </div>
         )
         ) : (() => {

@@ -13,8 +13,86 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: Pre-Release Quality Gate (Format, Clippy, Tests & Version Parity)
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link.exe
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", $cargoHome, $rustupHome -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipped Defender exclusion: $_"
+          }
+
+      - name: Verify Cargo / Package / Tauri / CHANGELOG version consistency
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          $null = $cargo -match '(?m)^version\s*=\s*"([^"]+)"'
+          $cargoVer = $Matches[1]
+
+          $pkg = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($cargoVer -ne $pkg -or $cargoVer -ne $tauri) {
+            throw "Version mismatch: Cargo.toml=$cargoVer, package.json=$pkg, tauri.conf.json=$tauri"
+          }
+
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
+            $tagVer = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($tagVer -ne $cargoVer) {
+              throw "Tag version ($tagVer) does not match workspace version ($cargoVer)"
+            }
+            $changelog = Get-Content CHANGELOG.md -Raw
+            if ($changelog -notmatch "(?m)^## \[$tagVer\]") {
+              throw "CHANGELOG.md is missing a release heading '## [$tagVer]' for tag $($env:GITHUB_REF_NAME)"
+            }
+          }
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-verify-windows"
+
+      - name: Install frontend dependencies & run tests/build
+        run: |
+          pnpm --dir apps/desktop install --frozen-lockfile
+          pnpm --dir apps/desktop test
+          pnpm --dir apps/desktop build
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
   build-windows:
     name: Build Windows NSIS & Portable
+    needs: [verify]
     runs-on: windows-latest
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link.exe
@@ -97,6 +175,7 @@ jobs:
 
   build-linux:
     name: Build Linux Static CLI (musl)
+    needs: [verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

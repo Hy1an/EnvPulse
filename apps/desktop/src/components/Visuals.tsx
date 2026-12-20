@@ -11,25 +11,151 @@ export function badgeToneCls(tone: BadgeTone, isDark: boolean): string {
   switch (tone) {
     case "ok":
       return isDark
-        ? "bg-[#30CCA4]/14 text-[#73DEC0]"
-        : "bg-[#1F9E78]/10 text-[#157558]";
+        ? "bg-[#30CCA4]/12 text-[#73DEC0] ring-1 ring-inset ring-[#30CCA4]/20"
+        : "bg-[#1F9E78]/[0.08] text-[#157558] ring-1 ring-inset ring-[#1F9E78]/18";
     case "warn":
       return isDark
-        ? "bg-amber-400/14 text-amber-200"
-        : "bg-amber-500/10 text-amber-800";
+        ? "bg-amber-400/12 text-amber-200 ring-1 ring-inset ring-amber-400/22"
+        : "bg-amber-500/[0.09] text-amber-800 ring-1 ring-inset ring-amber-500/22";
     case "danger":
       return isDark
-        ? "bg-rose-400/14 text-rose-200"
-        : "bg-rose-500/10 text-rose-800";
+        ? "bg-rose-400/12 text-rose-200 ring-1 ring-inset ring-rose-400/24"
+        : "bg-rose-500/[0.09] text-rose-700 ring-1 ring-inset ring-rose-500/22";
     case "info":
       return isDark
-        ? "bg-[#5A84EB]/15 text-[#9BB8F7]"
-        : "bg-[#3A62C4]/10 text-[#2E50A6]";
+        ? "bg-[#5A84EB]/14 text-[#9BB8F7] ring-1 ring-inset ring-[#5A84EB]/22"
+        : "bg-[#3A62C4]/[0.09] text-[#2E50A6] ring-1 ring-inset ring-[#3A62C4]/18";
     case "neutral":
       return isDark
-        ? "bg-white/[0.07] text-zinc-200"
-        : "bg-zinc-200/75 text-zinc-700";
+        ? "bg-white/[0.06] text-zinc-300 ring-1 ring-inset ring-white/[0.07]"
+        : "bg-zinc-900/[0.045] text-zinc-700 ring-1 ring-inset ring-zinc-900/[0.06]";
   }
+}
+
+export function StatusDot({
+  tone,
+  label,
+  isDark,
+  mono = false,
+  className = "",
+}: {
+  tone: BadgeTone;
+  label: React.ReactNode;
+  isDark: boolean;
+  mono?: boolean;
+  className?: string;
+}) {
+  const dotCls =
+    tone === "ok"
+      ? isDark
+        ? "bg-[#34D4A7]"
+        : "bg-[#1F9E78]"
+      : tone === "warn"
+        ? isDark
+          ? "bg-amber-400"
+          : "bg-amber-500"
+        : tone === "danger"
+          ? isDark
+            ? "bg-rose-400"
+            : "bg-rose-500"
+          : tone === "info"
+            ? isDark
+              ? "bg-[#5A84EB]"
+              : "bg-[#3A62C4]"
+            : isDark
+              ? "bg-zinc-500"
+              : "bg-zinc-400";
+
+  const textCls =
+    tone === "danger"
+      ? isDark
+        ? "text-rose-300"
+        : "text-rose-700"
+      : tone === "warn"
+        ? isDark
+          ? "text-amber-300"
+          : "text-amber-800"
+        : tone === "ok"
+          ? isDark
+            ? "text-[#73DEC0]"
+            : "text-[#157558]"
+          : isDark
+            ? "text-zinc-200"
+            : "text-zinc-800";
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold tabular-nums ${
+        mono ? "font-mono" : ""
+      } ${textCls} ${className}`}
+    >
+      <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+export function TopProgressBar({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <div className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] overflow-hidden">
+      <div className="ep-progress-bar h-full w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#3A62C4] to-[#22A885]" />
+    </div>
+  );
+}
+
+export function OverviewSkeleton({ isDark }: { isDark: boolean }) {
+  const card = isDark
+    ? "border border-white/[0.07] bg-[#15181F] rounded-xl"
+    : "border border-zinc-200/75 bg-white rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.035)]";
+  const block = isDark
+    ? "ep-skeleton rounded-md bg-gradient-to-r from-white/[0.04] via-white/[0.09] to-white/[0.04]"
+    : "ep-skeleton rounded-md bg-gradient-to-r from-zinc-200/60 via-zinc-100 to-zinc-200/60";
+  return (
+    <div className="space-y-4">
+      <div className={`${card} flex items-center justify-between gap-4 px-4 py-4`}>
+        <div className="flex items-center gap-3.5">
+          <div className={`h-11 w-11 rounded-full ${block}`} />
+          <div className="space-y-2">
+            <div className={`h-4 w-56 ${block}`} />
+            <div className={`h-3 w-80 ${block}`} />
+          </div>
+        </div>
+        <div className={`h-8 w-28 rounded-lg ${block}`} />
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className={`${card} space-y-2.5 p-4`}>
+            <div className="flex items-center justify-between">
+              <div className={`h-3.5 w-16 ${block}`} />
+              <div className={`h-3.5 w-12 ${block}`} />
+            </div>
+            <div className={`h-6 w-28 ${block}`} />
+            <div className={`h-3 w-36 ${block}`} />
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className={`h-4 w-32 ${block}`} />
+          <div className={`h-7 w-48 rounded-lg ${block}`} />
+        </div>
+        <div className={`${card} divide-y ${isDark ? "divide-white/[0.06]" : "divide-zinc-200/65"}`}>
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="flex items-center justify-between gap-4 px-4 py-4">
+              <div className="space-y-2">
+                <div className={`h-4 w-72 ${block}`} />
+                <div className={`h-3 w-96 ${block}`} />
+              </div>
+              <div className={`h-7 w-24 rounded-lg ${block}`} />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function filterTabCls(active: boolean, isDark: boolean): string {
@@ -74,7 +200,7 @@ export function NoticeBanner({
             ? "border-white/[0.07] border-l-rose-400 bg-rose-400/[0.08] text-rose-100"
             : "border-rose-500/20 border-l-rose-600 bg-rose-500/[0.06] text-rose-900"
           : isDark
-            ? "border-white/[0.08] border-l-zinc-400 bg-[#15181E] text-zinc-200"
+            ? "border-white/[0.08] border-l-zinc-400 bg-[#15181F] text-zinc-200"
             : "border-zinc-200/80 border-l-zinc-500 bg-white text-zinc-800";
 
   const iconTone =
@@ -491,13 +617,13 @@ export function AppModal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="ep-overlay-animate fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className={`fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border outline-none ${maxWidthClass} ${
+          className={`ep-dialog-animate fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border outline-none ${maxWidthClass} ${
             isDark
-              ? "border-white/[0.10] bg-[#15181E] text-zinc-100 shadow-[0_24px_48px_-12px_rgba(0,0,0,0.55)]"
-              : "border-zinc-200/90 bg-white text-zinc-950 shadow-[0_20px_44px_-12px_rgba(15,23,42,0.22)]"
+              ? "border-white/[0.10] bg-[#15181F] text-zinc-100 shadow-[0_28px_56px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.06)]"
+              : "border-zinc-200/90 bg-white text-zinc-950 shadow-[0_24px_52px_-12px_rgba(15,23,42,0.24)]"
           }`}
         >
           <Dialog.Title className="sr-only">EnvPulse 对话框</Dialog.Title>

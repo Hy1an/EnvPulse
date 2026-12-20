@@ -39,7 +39,7 @@ EnvPulse is a lightweight diagnostics and asset management console for multi-Age
 
 | Domain | What It Does | Safety Guard |
 | :--- | :--- | :--- |
-| **Safe Cleanup & PATH** | Audits `uv`/`pnpm`/`npm`/`pip`/`Bun` caches & orphans with hardlink deduplication (`FileIndex` / `inode`); read-only dry-run preview lists paths, blocked reasons and estimated reclaimable bytes before cleanup; diffs persistent vs. live `PATH` and repairs user-level entries. | Recycle Bin / `quarantine/` only; preserves `REG_EXPAND_SZ` & `%VAR%`. |
+| **Safe Cleanup & PATH** | Audits `uv`/`pnpm`/`npm`/`pip`/`Bun` caches & orphans with hardlink deduplication (`FileIndex` / `inode`); read-only dry-run preview *(on `main` / next release)* lists paths, blocked reasons and estimated reclaimable bytes; diffs persistent vs. live `PATH` and repairs user-level entries. | Recycle Bin / `quarantine/` only; preserves `REG_EXPAND_SZ` & `%VAR%`. |
 | **Runtime Readiness** | Checks Node.js `>=18`, pnpm, Python, uv/uvx, Git, Windows Git Bash, PowerShell execution policy, global bin `PATH`, MCP launch commands, and per-Agent readiness. | Credential presence checks only; `RemoteSigned` fix scoped to `CurrentUser` with audit snapshot. |
 | **MCP & Skills Sync** | Single-source deduplicated MCP sync (`toml_edit`, `jsonc-parser`) across Codex, OpenCode, Claude Code, and Gemini CLI; shared Skill sync via NTFS Junction / Symlink with SHA-256 drift checks. | Lossless CST edits preserve comments; Diff preview + TOCTOU + rollback. |
 | **Plugin Governance** | Inventory, health checks, and lossless toggles for **DSH** (per-profile `cordis.patch.yml`), **Pi Extensions**, **OpenCode**, and **Claude Code**. | Hard-blocks `cordis.yml` and `.credentials*`; snapshots before `dsh plugin` CLI delegation. |

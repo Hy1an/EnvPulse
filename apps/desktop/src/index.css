@@ -7,11 +7,50 @@
 
 :root {
   --ep-brand: #3A62C4;
+  --ep-brand-hover: #2E52AD;
   --ep-brand-soft: rgba(58, 98, 196, 0.1);
-  --ep-pulse: #22A885;
-  --ep-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.045), 0 0 0 1px rgba(15, 23, 42, 0.04);
-  --ep-shadow-popover: 0 8px 20px -4px rgba(15, 23, 42, 0.12), 0 2px 6px -2px rgba(15, 23, 42, 0.06);
-  --ep-shadow-modal: 0 20px 44px -12px rgba(15, 23, 42, 0.22), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  --ep-pulse: #1F9E78;
+  --ep-pulse-soft: rgba(31, 158, 120, 0.1);
+
+  --ep-bg-canvas: #F7F8FA;
+  --ep-bg-sidebar: #F1F3F6;
+  --ep-bg-surface: #FFFFFF;
+  --ep-bg-subtle: #F3F5F8;
+  --ep-bg-hover: rgba(15, 23, 42, 0.04);
+
+  --ep-border: rgba(15, 23, 42, 0.08);
+  --ep-border-strong: rgba(15, 23, 42, 0.14);
+
+  --ep-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.045);
+  --ep-shadow-popover: 0 10px 26px -6px rgba(15, 23, 42, 0.14), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
+  --ep-shadow-modal: 0 24px 52px -12px rgba(15, 23, 42, 0.24), 0 4px 14px -4px rgba(15, 23, 42, 0.08);
+
+  --ep-scroll-thumb: rgba(100, 116, 139, 0.24);
+  --ep-scroll-thumb-hover: rgba(100, 116, 139, 0.42);
+}
+
+.dark {
+  --ep-brand: #5A84EB;
+  --ep-brand-hover: #6D93F0;
+  --ep-brand-soft: rgba(90, 132, 235, 0.15);
+  --ep-pulse: #30CCA4;
+  --ep-pulse-soft: rgba(48, 204, 164, 0.14);
+
+  --ep-bg-canvas: #0D0F13;
+  --ep-bg-sidebar: #111318;
+  --ep-bg-surface: #15181F;
+  --ep-bg-subtle: #1B1F28;
+  --ep-bg-hover: rgba(255, 255, 255, 0.045);
+
+  --ep-border: rgba(255, 255, 255, 0.07);
+  --ep-border-strong: rgba(255, 255, 255, 0.14);
+
+  --ep-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --ep-shadow-popover: 0 12px 28px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --ep-shadow-modal: 0 28px 56px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --ep-scroll-thumb: rgba(148, 163, 184, 0.2);
+  --ep-scroll-thumb-hover: rgba(148, 163, 184, 0.36);
 }
 
 @layer base {
@@ -19,7 +58,7 @@
   ::after,
   ::before,
   ::backdrop {
-    border-color: rgba(161, 161, 170, 0.16);
+    border-color: var(--ep-border);
   }
 
   html,
@@ -51,10 +90,94 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.26);
+  background: var(--ep-scroll-thumb);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: var(--ep-scroll-thumb-hover);
+}
+
+/* 细腻桌面微动效 */
+@keyframes ep-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(40%) scaleX(0.55);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.35);
+  }
+}
+
+@keyframes ep-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ep-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes ep-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ep-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.ep-progress-bar {
+  animation: ep-indeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ep-overlay-animate {
+  animation: ep-overlay-in 140ms ease-out;
+}
+
+.ep-dialog-animate {
+  animation: ep-dialog-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ep-toast-animate {
+  animation: ep-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ep-skeleton {
+  background-size: 200% 100%;
+  animation: ep-shimmer 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ep-progress-bar,
+  .ep-overlay-animate,
+  .ep-dialog-animate,
+  .ep-toast-animate,
+  .ep-skeleton {
+    animation: none !important;
+  }
 }

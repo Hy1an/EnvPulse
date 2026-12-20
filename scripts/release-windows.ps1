@@ -22,6 +22,12 @@ try {
         cargo fmt --all -- --check
         if ($LASTEXITCODE -ne 0) { throw "cargo fmt 检查失败" }
 
+        pnpm --dir apps/desktop test
+        if ($LASTEXITCODE -ne 0) { throw "前端测试失败" }
+
+        pnpm --dir apps/desktop exec tsc --noEmit
+        if ($LASTEXITCODE -ne 0) { throw "TypeScript 类型检查失败" }
+
         cargo clippy --workspace --all-targets -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw "cargo clippy 检查失败" }
 

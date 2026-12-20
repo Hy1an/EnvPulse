@@ -383,10 +383,10 @@ export function CachesPage({
                     className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition ${
                       checked
                         ? isDark
-                          ? "border-zinc-100 bg-zinc-100 text-zinc-950"
-                          : "border-zinc-900 bg-zinc-900 text-white"
+                          ? "border-[#5A84EB] bg-[#5A84EB] text-white"
+                          : "border-[#3A62C4] bg-[#3A62C4] text-white"
                         : isDark
-                          ? "border-white/[0.16] bg-[#1C2028] hover:border-white/[0.3]"
+                          ? "border-white/[0.16] bg-[#1B1F28] hover:border-white/[0.3]"
                           : "border-zinc-300 bg-white hover:border-zinc-500"
                     }`}
                   >
@@ -491,7 +491,7 @@ export function CachesPage({
         <div
           className={`sticky bottom-0 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.18)] ${
             isDark
-              ? "border-white/[0.14] bg-[#15181E]/95 backdrop-blur"
+              ? "border-white/[0.12] bg-[#15181F]/95 backdrop-blur-md"
               : "border-zinc-300 bg-white/95 backdrop-blur"
           }`}
         >

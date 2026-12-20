@@ -217,6 +217,15 @@ export function SettingsPage({
     }
     const host = parsedUrl.hostname.toLowerCase();
     const isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    if (parsedUrl.protocol === "http:" && !isLocal) {
+      setByokResult({
+        ok: false,
+        message:
+          "安全拦截：远程诊断模型接口必须使用 https:// 加密传输（仅本机 127.0.0.1 / localhost 允许 http://）",
+        latency_ms: 0,
+      });
+      return;
+    }
     if (settings.offline && !isLocal) {
       setByokResult({
         ok: false,
@@ -325,6 +334,7 @@ export function SettingsPage({
           byokBaseUrl: settings.byokBaseUrl,
           byokModel: settings.byokModel,
           ignoredRuleCodes: settings.ignoredRuleCodes,
+          snapshotRetention: settings.snapshotRetention,
           sharedSkillsDir: settings.sharedSkillsDir ?? "",
         },
       };
@@ -421,6 +431,14 @@ export function SettingsPage({
       }
       if (typeof src.sharedSkillsDir === "string") {
         patch.sharedSkillsDir = src.sharedSkillsDir;
+      }
+      if (
+        typeof src.snapshotRetention === "number" &&
+        Number.isFinite(src.snapshotRetention) &&
+        src.snapshotRetention >= 5 &&
+        src.snapshotRetention <= 200
+      ) {
+        patch.snapshotRetention = Math.round(src.snapshotRetention);
       }
       if (Object.keys(patch).length === 0) {
         setBackupMsg({
@@ -978,6 +996,7 @@ export function SettingsPage({
             defaultUrl: string;
             defaultModel: string;
             urlPlaceholder: string;
+            modelPlaceholder: string;
           }> = [
             {
               id: "openai_chat",
@@ -985,6 +1004,7 @@ export function SettingsPage({
               defaultUrl: "https://api.openai.com/v1",
               defaultModel: "gpt-4o-mini",
               urlPlaceholder: "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1",
+              modelPlaceholder: "gpt-4o-mini / qwen2.5-coder",
             },
             {
               id: "openai_responses",
@@ -992,6 +1012,7 @@ export function SettingsPage({
               defaultUrl: "https://api.openai.com/v1",
               defaultModel: "gpt-5",
               urlPlaceholder: "https://api.openai.com/v1",
+              modelPlaceholder: "gpt-5 / o4-mini",
             },
             {
               id: "anthropic",
@@ -999,6 +1020,7 @@ export function SettingsPage({
               defaultUrl: "https://api.anthropic.com/v1",
               defaultModel: "claude-sonnet-4-20250514",
               urlPlaceholder: "https://api.anthropic.com/v1",
+              modelPlaceholder: "claude-sonnet-4-20250514",
             },
             {
               id: "gemini",
@@ -1006,6 +1028,7 @@ export function SettingsPage({
               defaultUrl: "https://generativelanguage.googleapis.com/v1beta",
               defaultModel: "gemini-2.5-flash",
               urlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+              modelPlaceholder: "gemini-2.5-flash / gemini-2.5-pro",
             },
           ];
           const currentSpec =
@@ -1102,7 +1125,7 @@ export function SettingsPage({
                     onChange={(e) =>
                       onUpdateSettings({ byokModel: e.target.value })
                     }
-                    placeholder="gpt-4o-mini / qwen2.5-coder"
+                    placeholder={currentSpec.modelPlaceholder}
                     className={`w-full rounded-lg border px-3 py-1.5 font-mono outline-none ${
                       isDark
                         ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
@@ -1355,7 +1378,7 @@ export function SettingsPage({
               </div>
 
               <div
-                className={`flex items-center justify-between border-t pt-2.5 ${dividerCls}`}
+                className={`flex items-center justify-between gap-3 border-t pt-2.5 ${dividerCls}`}
               >
                 <div>
                   <div className="font-semibold">配置快照保留上限</div>
@@ -1363,9 +1386,33 @@ export function SettingsPage({
                     自动保留最近 {settings.snapshotRetention} 份配置修改快照，超出上限时自动淘汰最旧记录
                   </div>
                 </div>
-                <span className="font-semibold tabular-nums">
-                  {settings.snapshotRetention} 份
-                </span>
+                <select
+                  aria-label="配置快照保留上限"
+                  value={settings.snapshotRetention}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      snapshotRetention: Number(e.target.value),
+                    })
+                  }
+                  className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold tabular-nums outline-none ${
+                    isDark
+                      ? "border-white/[0.08] bg-[#1C2028] text-zinc-100"
+                      : "border-zinc-200 bg-white text-zinc-900"
+                  }`}
+                >
+                  {[10, 20, 30, 50, 100, 200].map((n) => (
+                    <option key={n} value={n}>
+                      {n} 份
+                    </option>
+                  ))}
+                  {![10, 20, 30, 50, 100, 200].includes(
+                    settings.snapshotRetention,
+                  ) && (
+                    <option value={settings.snapshotRetention}>
+                      {settings.snapshotRetention} 份
+                    </option>
+                  )}
+                </select>
               </div>
             </div>
 

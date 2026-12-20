@@ -5,16 +5,21 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Activity,
   ArrowRight,
+  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   Copy,
   Cpu,
+  Eye,
+  EyeOff,
   Globe,
   HardDrive,
   History,
   ListChecks,
   Minus,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Puzzle,
   RefreshCw,
@@ -26,11 +31,17 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { CommandPalette } from "./components/CommandPalette";
+import { ToastViewport, type ToastItem } from "./components/Toast";
 import {
   AppModal,
+  AppTooltip,
   badgeToneCls,
   NoticeBanner,
+  OverviewSkeleton,
+  StatusDot,
   StatusRing,
+  TopProgressBar,
 } from "./components/Visuals";
 import { CachesPage } from "./pages/CachesPage";
 import { McpSkillsPage } from "./pages/McpSkillsPage";
@@ -216,6 +227,42 @@ export default function App() {
   );
   const [page, setPage] = useState<MainPage>("overview");
   const [showEmergency, setShowEmergency] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (item: Omit<ToastItem, "id">, durationMs = 3200) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-2), { ...item, id }]);
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+      toastTimersRef.current.set(id, timer);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const [report, setReport] = useState<FullScanReport | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -229,7 +276,6 @@ export default function App() {
   const [findingTierFilter, setFindingTierFilter] = useState<
     "all" | "action_required" | "optional"
   >("all");
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [expandedFindings, setExpandedFindings] = useState<Set<string>>(
     () => new Set(),
@@ -291,6 +337,11 @@ export default function App() {
           codes: next.ignoredRuleCodes,
         }).catch(() => {});
       }
+      if (patch.snapshotRetention !== undefined) {
+        void invoke<number>("set_snapshot_retention_cmd", {
+          limit: next.snapshotRetention,
+        }).catch(() => {});
+      }
       return next;
     });
   }, []);
@@ -298,6 +349,10 @@ export default function App() {
   const isDark =
     settings.theme === "dark" ||
     (settings.theme === "system" && systemDark);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [isDark]);
 
   const buildNetworkArgs = useCallback(
     (offlineMode: boolean) => {
@@ -411,7 +466,7 @@ export default function App() {
   );
 
   const runScan = useCallback(
-    async (offlineMode: boolean) => {
+    async (offlineMode: boolean, opts?: { retryOnBusy?: boolean }) => {
       if (scanningRef.current) {
         // 若已有扫描正在进行（如启动扫描），保留最后一次变更后重扫请求，绝不静默丢弃
         queuedRescanOfflineRef.current = offlineMode;
@@ -427,10 +482,29 @@ export default function App() {
         while (nextOffline !== null) {
           const curOffline = nextOffline;
           nextOffline = null;
-          const res = await invoke<FullScanReport>("scan_environment", {
-            ...buildNetworkArgs(curOffline),
-            sharedSkillsDir: settings.sharedSkillsDir?.trim() || null,
-          });
+          let res: FullScanReport | null = null;
+          let attempt = 0;
+          while (true) {
+            try {
+              res = await invoke<FullScanReport>("scan_environment", {
+                ...buildNetworkArgs(curOffline),
+                sharedSkillsDir: settings.sharedSkillsDir?.trim() || null,
+              });
+              break;
+            } catch (err) {
+              const msg = String(err);
+              if (
+                opts?.retryOnBusy &&
+                attempt < 3 &&
+                msg.includes("当前正在执行另一项")
+              ) {
+                attempt += 1;
+                await new Promise((r) => window.setTimeout(r, 700));
+                continue;
+              }
+              throw err;
+            }
+          }
           setReport(res);
           const pending = queuedRescanOfflineRef.current;
           queuedRescanOfflineRef.current = null;
@@ -451,7 +525,10 @@ export default function App() {
         }
       } catch (e) {
         queuedRescanOfflineRef.current = null;
-        setError(String(e));
+        const msg = String(e);
+        if (!(opts?.retryOnBusy && msg.includes("当前正在执行另一项"))) {
+          setError(msg);
+        }
       } finally {
         scanningRef.current = false;
         setScanning(false);
@@ -560,16 +637,36 @@ export default function App() {
         });
       }
 
+      const diskRetention = await invoke<number>(
+        "get_snapshot_retention_cmd",
+      ).catch(() => null);
+      if (
+        typeof diskRetention === "number" &&
+        diskRetention >= 5 &&
+        diskRetention <= 200
+      ) {
+        setSettings((prev) => {
+          if (prev.snapshotRetention === diskRetention) return prev;
+          const next = { ...prev, snapshotRetention: diskRetention };
+          try {
+            localStorage.setItem("envpulse_settings_v1", JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+
       const cached = await invoke<FullScanReport | null>(
         "load_cached_scan",
       ).catch(() => null);
       if (cached) {
         setReport(cached);
         if (settings.autoScanOnLaunch) {
-          await runScan(settings.offline);
+          await runScan(settings.offline, { retryOnBusy: true });
         }
       } else if (settings.autoScanOnLaunch) {
-        await runScan(settings.offline);
+        await runScan(settings.offline, { retryOnBusy: true });
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -593,20 +690,20 @@ export default function App() {
   }, [page]);
 
   const cardCls = isDark
-    ? "bg-[#15181E] border border-white/[0.06] rounded-xl"
-    : "bg-white border border-zinc-200/65 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
-  const subtleCls = isDark ? "bg-[#1C2028]" : "bg-[#F1F3F6]";
+    ? "bg-[#15181F] border border-white/[0.07] rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]"
+    : "bg-white border border-zinc-200/75 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
+  const subtleCls = isDark ? "bg-[#1B1F28]" : "bg-[#F3F5F8]";
   const dividerCls = isDark
     ? "border-white/[0.06] divide-white/[0.06]"
-    : "border-zinc-200/65 divide-zinc-200/65";
-  const textSecondary = isDark ? "text-zinc-300" : "text-zinc-700";
-  const textMuted = isDark ? "text-zinc-400" : "text-zinc-500";
+    : "border-zinc-200/70 divide-zinc-200/70";
+  const textSecondary = isDark ? "text-zinc-200" : "text-zinc-800";
+  const textMuted = isDark ? "text-zinc-400" : "text-zinc-600";
   const ghostBtnCls = isDark
-    ? "border border-white/[0.08] bg-[#15181E] text-zinc-200 hover:bg-[#1C2028] hover:border-white/[0.15]"
-    : "border border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950";
+    ? "border border-white/[0.09] bg-[#181C24] text-zinc-200 hover:bg-[#202530] hover:border-white/[0.16]"
+    : "border border-zinc-200/85 bg-white text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 hover:text-zinc-950";
   const primaryBtnCls = isDark
-    ? "bg-zinc-100 text-zinc-950 hover:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.3)]"
-    : "bg-zinc-900 text-white hover:bg-zinc-800 shadow-[0_1px_2px_rgba(15,23,42,0.16)]";
+    ? "bg-[#5A84EB] text-white hover:bg-[#6D93F0] shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.16)]"
+    : "bg-[#3A62C4] text-white hover:bg-[#2E52AD] shadow-[0_1px_2px_rgba(58,98,196,0.28),inset_0_1px_0_rgba(255,255,255,0.14)]";
 
   const q = search.trim().toLowerCase();
 
@@ -682,6 +779,11 @@ export default function App() {
     try {
       await navigator.clipboard.writeText(generatedPrompt);
       setCopiedPrompt(true);
+      pushToast({
+        tone: "ok",
+        title: "已复制脱敏诊断 Prompt",
+        description: "可直接粘贴给任意 AI 助手进行排错分析",
+      });
       setTimeout(() => setCopiedPrompt(false), 2000);
     } catch (e) {
       setError(`复制诊断 Prompt 失败：${String(e)}`);
@@ -693,10 +795,6 @@ export default function App() {
 
   const actionRequiredFindings = useMemo(
     () => activeFindings.filter((f) => getFindingTier(f) === "action_required"),
-    [activeFindings],
-  );
-  const optionalFindings = useMemo(
-    () => activeFindings.filter((f) => getFindingTier(f) === "optional"),
     [activeFindings],
   );
 
@@ -729,24 +827,49 @@ export default function App() {
   }, [actionRequiredFindings]);
 
   useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      const el =
+        target instanceof HTMLElement
+          ? target
+          : document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el.isContentEditable
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        setShowPalette((prev) => !prev);
       } else if (
         e.key === "F5" ||
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r")
       ) {
+        if (showPalette || showEmergency || isEditableTarget(e.target)) {
+          return;
+        }
         e.preventDefault();
         void runScan(settings.offline);
-      } else if (e.key === "Escape" && search.trim().length > 0) {
+      } else if (
+        e.key === "Escape" &&
+        !showPalette &&
+        !showEmergency &&
+        search.trim().length > 0 &&
+        !isEditableTarget(e.target)
+      ) {
         setSearch("");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [runScan, settings.offline, search]);
+  }, [runScan, settings.offline, search, showPalette, showEmergency]);
 
   const pageTitle: Record<MainPage, string> = {
     overview: "概览",
@@ -816,145 +939,270 @@ export default function App() {
     },
   ];
 
+  const togglePrivacyMask = useCallback(() => {
+    const nextVal = !settings.privacyMask;
+    updateSettings({ privacyMask: nextVal });
+    pushToast({
+      tone: nextVal ? "ok" : "info",
+      title: nextVal ? "已开启隐私脱敏模式" : "已关闭隐私脱敏模式",
+      description: nextVal
+        ? "公网 IP 末段与用户路径已自动遮蔽"
+        : "界面将显示完整 IP 与路径信息",
+    });
+  }, [settings.privacyMask, updateSettings, pushToast]);
+
   return (
     <div
-      className={`flex h-screen select-none overflow-hidden border ${
+      className={`flex h-screen overflow-hidden border ${
         isDark
-          ? "border-white/[0.07] bg-[#0E1014] text-zinc-100"
-          : "border-zinc-200/80 bg-[#F6F7F9] text-zinc-950"
+          ? "border-white/[0.07] bg-[#0D0F13] text-zinc-100"
+          : "border-zinc-200/80 bg-[#F7F8FA] text-zinc-950"
       }`}
     >
       {/* 左侧导航栏 */}
       <aside
-        className={`flex h-full min-h-0 w-56 shrink-0 flex-col border-r ${dividerCls} ${
-          isDark ? "bg-[#111318]" : "bg-[#EFF1F5]"
-        }`}
+        className={`flex h-full min-h-0 shrink-0 select-none flex-col border-r transition-[width] duration-200 ${
+          sidebarCollapsed ? "w-[60px]" : "w-56"
+        } ${dividerCls} ${isDark ? "bg-[#111318]" : "bg-[#F1F3F6]"}`}
       >
         <div
           data-tauri-drag-region
-          className={`flex h-13 shrink-0 items-center gap-2.5 border-b px-4 ${dividerCls}`}
+          className={`flex h-13 shrink-0 items-center justify-between gap-2 border-b ${
+            sidebarCollapsed ? "justify-center px-2" : "px-4"
+          } ${dividerCls}`}
         >
-          <EnvPulseBrandMark isDark={isDark} />
-          <div className="pointer-events-none leading-tight">
-            <div className="text-[15px] font-semibold tracking-[-0.02em]">
-              EnvPulse
-            </div>
-            <div className={`text-xs ${textMuted}`}>AI 环境管家</div>
+          <div className="pointer-events-none flex min-w-0 items-center gap-2.5">
+            <EnvPulseBrandMark isDark={isDark} />
+            {!sidebarCollapsed && (
+              <div className="min-w-0 leading-tight">
+                <div className="truncate text-[15px] font-semibold tracking-[-0.02em]">
+                  EnvPulse
+                </div>
+                <div className={`truncate text-xs ${textMuted}`}>
+                  AI 环境管家
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-
-        <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
-            {/* 顶部独立一级入口：概览 */}
+          {!sidebarCollapsed && (
             <button
               type="button"
-              onClick={() => setPage("overview")}
-              className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition ${
-                page === "overview"
-                  ? isDark
-                    ? "bg-white/[0.07] font-semibold text-zinc-100"
-                    : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
-                  : isDark
-                    ? "font-normal text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                    : "font-normal text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900"
+              onClick={() => setSidebarCollapsed(true)}
+              title="收起侧边栏"
+              aria-label="收起侧边栏"
+              className={`shrink-0 rounded-md p-1 transition ${
+                isDark
+                  ? "text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+                  : "text-zinc-400 hover:bg-black/[0.05] hover:text-zinc-700"
               }`}
             >
-              {page === "overview" && (
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <nav className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-2 py-2.5">
+          {/* 顶部独立一级入口：概览 */}
+          <button
+            type="button"
+            onClick={() => setPage("overview")}
+            title={sidebarCollapsed ? "概览" : undefined}
+            className={`relative flex w-full items-center rounded-lg text-left text-sm transition ${
+              sidebarCollapsed
+                ? "justify-center px-2 py-2"
+                : "justify-between px-3 py-2"
+            } ${
+              page === "overview"
+                ? isDark
+                  ? "bg-white/[0.08] font-semibold text-zinc-100"
+                  : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                : isDark
+                  ? "font-normal text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
+                  : "font-normal text-zinc-700 hover:bg-black/[0.04] hover:text-zinc-950"
+            }`}
+          >
+            {page === "overview" && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
+                  isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                }`}
+              />
+            )}
+            <span className="flex items-center gap-2.5 truncate">
+              <Activity
+                className={`h-[17px] w-[17px] shrink-0 ${
+                  page === "overview"
+                    ? isDark
+                      ? "text-[#7AA0F5]"
+                      : "text-[#3A62C4]"
+                    : textMuted
+                }`}
+              />
+              {!sidebarCollapsed && <span className="truncate">概览</span>}
+            </span>
+            {actionRequiredFindings.length > 0 &&
+              (sidebarCollapsed ? (
                 <span
-                  aria-hidden="true"
-                  className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
-                    isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                  className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
+                    blockers > 0 ? "bg-rose-500" : "bg-amber-500"
                   }`}
                 />
-              )}
-              <span className="flex items-center gap-2.5 truncate">
-                <Activity
-                  className={`h-[17px] w-[17px] shrink-0 ${
-                    page === "overview"
-                      ? isDark
-                        ? "text-[#7AA0F5]"
-                        : "text-[#3A62C4]"
-                      : textMuted
-                  }`}
-                />
-                <span className="truncate">概览</span>
-              </span>
-              {actionRequiredFindings.length > 0 && (
+              ) : (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-[12px] font-semibold tabular-nums ${badgeToneCls(
+                  className={`rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none tabular-nums ${badgeToneCls(
                     blockers > 0 ? "danger" : "warn",
                     isDark,
                   )}`}
                 >
                   {actionRequiredFindings.length}
                 </span>
-              )}
-            </button>
+              ))}
+          </button>
 
-            {navGroups.map((group) => (
-              <div key={group.title} className="space-y-0.5">
+          {navGroups.map((group) => (
+            <div key={group.title} className="space-y-0.5">
+              {!sidebarCollapsed ? (
                 <div
-                  className={`px-2.5 pb-1 text-xs font-semibold tracking-[0.02em] ${textMuted}`}
+                  className={`px-3 pb-1 text-xs font-semibold tracking-[0.02em] ${textMuted}`}
                 >
                   {group.title}
                 </div>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = page === item.id;
-                  const badgeCount = pageIssueCounts[item.id] ?? 0;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setPage(item.id)}
-                      className={`relative flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition ${
-                        active
-                          ? isDark
-                            ? "bg-white/[0.07] font-semibold text-zinc-100"
-                            : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
-                          : isDark
-                            ? "font-normal text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                            : "font-normal text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900"
-                      }`}
-                    >
-                      {active && (
-                        <span
-                          aria-hidden="true"
-                          className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
-                            isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
-                          }`}
-                        />
-                      )}
-                      <span className="flex items-center gap-2.5 truncate">
-                        <Icon
-                          className={`h-[17px] w-[17px] shrink-0 ${
-                            active
-                              ? isDark
-                                ? "text-[#7AA0F5]"
-                                : "text-[#3A62C4]"
-                              : textMuted
-                          }`}
-                        />
+              ) : (
+                <div
+                  className={`mx-2 my-1.5 border-t ${
+                    isDark ? "border-white/[0.06]" : "border-zinc-300/60"
+                  }`}
+                />
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = page === item.id;
+                const badgeCount = pageIssueCounts[item.id] ?? 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPage(item.id)}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`relative flex w-full items-center gap-2 rounded-lg text-left text-sm transition ${
+                      sidebarCollapsed
+                        ? "justify-center px-2 py-2"
+                        : "justify-between px-3 py-2"
+                    } ${
+                      active
+                        ? isDark
+                          ? "bg-white/[0.08] font-semibold text-zinc-100"
+                          : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                        : isDark
+                          ? "font-normal text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
+                          : "font-normal text-zinc-700 hover:bg-black/[0.04] hover:text-zinc-950"
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className={`absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full ${
+                          isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                        }`}
+                      />
+                    )}
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Icon
+                        className={`h-[17px] w-[17px] shrink-0 ${
+                          active
+                            ? isDark
+                              ? "text-[#7AA0F5]"
+                              : "text-[#3A62C4]"
+                            : textMuted
+                        }`}
+                      />
+                      {!sidebarCollapsed && (
                         <span className="truncate">{item.label}</span>
-                      </span>
-                      {badgeCount > 0 && (
+                      )}
+                    </span>
+                    {badgeCount > 0 &&
+                      (sidebarCollapsed ? (
+                        <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      ) : (
                         <span
-                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[12px] font-semibold tabular-nums ${badgeToneCls(
+                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none tabular-nums ${badgeToneCls(
                             "warn",
                             isDark,
                           )}`}
                         >
                           {badgeCount}
                         </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+                      ))}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        {/* 左下角：快照回滚 + 设置 */}
+        {/* 左下角：隐私脱敏快捷切换 + 快照回滚 + 设置 */}
         <div className={`shrink-0 space-y-0.5 border-t p-2.5 ${dividerCls}`}>
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="展开侧边栏"
+              aria-label="展开侧边栏"
+              className={`flex w-full items-center justify-center rounded-lg px-2 py-2 transition ${
+                isDark
+                  ? "text-zinc-300 hover:bg-white/[0.05] hover:text-zinc-100"
+                  : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-950"
+              }`}
+            >
+              <PanelLeftOpen className="h-[17px] w-[17px]" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={togglePrivacyMask}
+            title={
+              settings.privacyMask
+                ? "隐私脱敏已开启（点击关闭）"
+                : "开启隐私脱敏模式（截图前自动遮蔽 IP 与路径）"
+            }
+            className={`flex w-full items-center rounded-lg text-left text-sm transition ${
+              sidebarCollapsed
+                ? "justify-center px-2 py-2"
+                : "justify-between px-3 py-2"
+            } ${
+              settings.privacyMask
+                ? isDark
+                  ? "bg-[#30CCA4]/12 font-semibold text-[#73DEC0]"
+                  : "bg-[#1F9E78]/[0.09] font-semibold text-[#157558]"
+                : isDark
+                  ? "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
+                  : "text-zinc-700 hover:bg-black/[0.04] hover:text-zinc-950"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              {settings.privacyMask ? (
+                <EyeOff className="h-[17px] w-[17px] shrink-0" />
+              ) : (
+                <Eye className={`h-[17px] w-[17px] shrink-0 ${textMuted}`} />
+              )}
+              {!sidebarCollapsed && <span className="truncate">隐私脱敏</span>}
+            </span>
+            {!sidebarCollapsed && (
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  settings.privacyMask
+                    ? isDark
+                      ? "bg-[#34D4A7]"
+                      : "bg-[#1F9E78]"
+                    : isDark
+                      ? "bg-zinc-600"
+                      : "bg-zinc-300"
+                }`}
+              />
+            )}
+          </button>
+
           {(
             [
               { id: "snapshots" as MainPage, label: "快照回滚", icon: History },
@@ -968,14 +1216,19 @@ export default function App() {
                 key={nav.id}
                 type="button"
                 onClick={() => setPage(nav.id)}
-                className={`relative flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+                title={sidebarCollapsed ? nav.label : undefined}
+                className={`relative flex w-full items-center gap-2.5 rounded-lg text-left text-sm transition ${
+                  sidebarCollapsed
+                    ? "justify-center px-2 py-2"
+                    : "justify-between px-3 py-2"
+                } ${
                   active
                     ? isDark
-                      ? "bg-white/[0.07] font-semibold text-zinc-100"
-                      : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+                      ? "bg-white/[0.08] font-semibold text-zinc-100"
+                      : "bg-white font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
                     : isDark
-                      ? "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                      : "text-zinc-600 hover:bg-black/[0.035] hover:text-zinc-900"
+                      ? "text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100"
+                      : "text-zinc-700 hover:bg-black/[0.04] hover:text-zinc-950"
                 }`}
               >
                 {active && (
@@ -996,9 +1249,9 @@ export default function App() {
                         : textMuted
                     }`}
                   />
-                  <span>{nav.label}</span>
+                  {!sidebarCollapsed && <span>{nav.label}</span>}
                 </span>
-                {nav.id === "settings" && (
+                {!sidebarCollapsed && nav.id === "settings" && (
                   <span
                     className={`font-mono text-xs font-normal tabular-nums ${textMuted}`}
                   >
@@ -1014,24 +1267,36 @@ export default function App() {
       {/* 右侧主区 */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header
-          className={`flex h-13 shrink-0 items-center justify-between gap-3 border-b px-5 ${dividerCls}`}
+          className={`relative flex h-13 shrink-0 select-none items-center justify-between gap-3 border-b pl-5 ${dividerCls} ${
+            isDark ? "bg-[#0D0F13]/95" : "bg-[#F7F8FA]/95"
+          }`}
         >
+          <TopProgressBar active={scanning || networkRefreshing} />
+
           <div
             data-tauri-drag-region
             className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden py-2"
           >
-            <h1 className="pointer-events-none shrink-0 whitespace-nowrap text-base font-semibold">
+            <h1 className="pointer-events-none shrink-0 whitespace-nowrap text-base font-semibold tracking-[-0.01em]">
               {pageTitle[page]}
             </h1>
-            {page === "overview" && snap && (
+            {search.trim().length > 0 && (
               <span
-                className={`pointer-events-none shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
-                  isDark
-                    ? "bg-white/[0.07] text-zinc-300"
-                    : "bg-zinc-900/[0.07] text-zinc-700"
-                }`}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs ${badgeToneCls(
+                  "info",
+                  isDark,
+                )}`}
               >
-                {formatSeconds(snap.duration_ms)}
+                <span className="max-w-36 truncate">筛选：{search}</span>
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  title="清空当前页筛选 (Esc)"
+                  aria-label="清空当前页筛选"
+                  className="rounded hover:opacity-70"
+                >
+                  <X className="h-3 w-3" />
+                </button>
               </span>
             )}
             {(settings.offline || report?.offline_mode) && (
@@ -1043,7 +1308,7 @@ export default function App() {
                     ? "当前处于仅本地离线扫描模式，点击前往设置调整"
                     : "当前展示的是离线模式缓存结果，点击重新体检或前往设置调整"
                 }
-                className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold transition ${badgeToneCls(
+                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold transition ${badgeToneCls(
                   "warn",
                   isDark,
                 )}`}
@@ -1053,74 +1318,84 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="relative">
-              <Search
-                className={`pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 ${textMuted}`}
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索工具、MCP、问题..."
-                className={`w-36 rounded-lg border py-1.5 pr-7 pl-8 text-xs outline-none transition md:w-48 lg:w-60 lg:pr-16 xl:w-64 ${
+          <div className="flex h-full shrink-0 items-center gap-1.5">
+            {/* 全局命令面板触发栏 (Ctrl+K) */}
+            <button
+              type="button"
+              onClick={() => setShowPalette(true)}
+              className={`flex w-44 items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition md:w-52 lg:w-64 ${
+                isDark
+                  ? "border-white/[0.08] bg-[#15181F] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200"
+                  : "border-zinc-200/85 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-800"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Search className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                <span className="truncate">命令、工具、MCP、问题...</span>
+              </span>
+              <kbd
+                className={`hidden shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none lg:inline-block ${
                   isDark
-                    ? "border-white/[0.07] bg-[#15181E] text-zinc-100 placeholder:text-zinc-500 focus:border-[#5A84EB]/70"
-                    : "border-zinc-200/80 bg-white text-zinc-900 placeholder:text-zinc-400 focus:border-[#3A62C4]/70"
+                    ? "bg-white/[0.07] text-zinc-300"
+                    : "bg-zinc-100 text-zinc-600"
                 }`}
-              />
-              {search.trim().length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setSearch("")}
-                  className={`absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 ${textMuted} hover:opacity-80`}
-                  title="清空搜索 (Esc)"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              ) : (
-                <span
-                  className={`pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none lg:inline-block ${
-                    isDark ? "bg-white/[0.06] text-zinc-400" : "bg-zinc-100 text-zinc-500"
-                  }`}
-                >
-                  Ctrl+K
-                </span>
-              )}
-            </div>
+              >
+                Ctrl+K
+              </kbd>
+            </button>
 
             <button
               type="button"
               onClick={openEmergency}
               title="AI 急诊室 · 脱敏排错 Prompt"
+              aria-label="AI 急诊室"
               className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${ghostBtnCls}`}
             >
               <Stethoscope className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden lg:inline">AI 急诊室</span>
             </button>
 
-            <button
-              type="button"
-              disabled={scanning || networkRefreshing}
-              onClick={() => runScan(settings.offline)}
-              title={scanning ? "体检中..." : "重新体检 (F5)"}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${primaryBtnCls}`}
+            <AppTooltip
+              isDark={isDark}
+              content={
+                snap
+                  ? `上次体检耗时 ${formatSeconds(snap.duration_ms)} · 更新于 ${new Date(
+                      snap.scanned_at_epoch_ms,
+                    ).toLocaleTimeString()} (F5)`
+                  : "重新执行全量体检 (F5)"
+              }
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 shrink-0 ${scanning ? "animate-spin" : ""}`}
-              />
-              <span className="hidden md:inline">
-                {scanning ? "体检中..." : "重新体检"}
-              </span>
-            </button>
+              <button
+                type="button"
+                disabled={scanning || networkRefreshing}
+                onClick={() => runScan(settings.offline)}
+                aria-label={scanning ? "体检中" : "重新体检"}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${ghostBtnCls}`}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${scanning ? "animate-spin text-[#3A62C4] dark:text-[#5A84EB]" : ""}`}
+                />
+                <span className="hidden md:inline">
+                  {scanning ? "体检中..." : "重新体检"}
+                </span>
+              </button>
+            </AppTooltip>
 
             <button
               type="button"
               onClick={() =>
                 updateSettings({ theme: isDark ? "light" : "dark" })
               }
-              title={isDark ? "切换浅色外观" : "切换深色外观"}
+              title={
+                settings.theme === "system"
+                  ? isDark
+                    ? "当前跟随系统，点击切换浅色外观"
+                    : "当前跟随系统，点击切换深色外观"
+                  : isDark
+                    ? "切换浅色外观"
+                    : "切换深色外观"
+              }
+              aria-label={isDark ? "切换浅色外观" : "切换深色外观"}
               className={`rounded-lg p-1.5 transition ${
                 isDark
                   ? "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
@@ -1135,21 +1410,23 @@ export default function App() {
             </button>
 
             <div
-              className={`mx-0.5 h-4 w-px ${
-                isDark ? "bg-white/[0.07]" : "bg-zinc-200/80"
+              className={`ml-1 h-4 w-px ${
+                isDark ? "bg-white/[0.08]" : "bg-zinc-200/90"
               }`}
             />
 
-            <div className="flex items-center gap-0.5">
+            {/* Windows 11 原生规格贴边窗口控制按钮 */}
+            <div className="flex h-full items-stretch">
               <button
                 type="button"
                 onClick={() => appWindow.minimize()}
-                className={`rounded-md p-1.5 transition ${
+                className={`inline-flex h-full w-11 items-center justify-center transition ${
                   isDark
                     ? "text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
                     : "text-zinc-500 hover:bg-zinc-900/[0.06] hover:text-zinc-900"
                 }`}
                 title="最小化"
+                aria-label="最小化"
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
@@ -1162,12 +1439,13 @@ export default function App() {
                     .catch(() => false);
                   setIsMaximized(maxState);
                 }}
-                className={`rounded-md p-1.5 transition ${
+                className={`inline-flex h-full w-11 items-center justify-center transition ${
                   isDark
                     ? "text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
                     : "text-zinc-500 hover:bg-zinc-900/[0.06] hover:text-zinc-900"
                 }`}
                 title={isMaximized ? "还原" : "最大化"}
+                aria-label={isMaximized ? "还原" : "最大化"}
               >
                 {isMaximized ? (
                   <svg
@@ -1200,12 +1478,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => appWindow.close()}
-                className={`rounded-md p-1.5 transition ${
+                className={`inline-flex h-full w-11 items-center justify-center transition ${
                   isDark
-                    ? "text-zinc-400 hover:bg-red-500/90 hover:text-white"
-                    : "text-zinc-500 hover:bg-red-600 hover:text-white"
+                    ? "text-zinc-400 hover:bg-[#C42B1C] hover:text-white"
+                    : "text-zinc-500 hover:bg-[#C42B1C] hover:text-white"
                 }`}
                 title="关闭"
+                aria-label="关闭"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -1260,30 +1539,42 @@ export default function App() {
               textMuted={textMuted}
             />
           ) : !report ? (
-            <div className={`${cardCls} flex items-center gap-4 p-7`}>
-              <StatusRing
-                scanning={scanning}
-                blockers={0}
-                warnings={0}
-                isDark={isDark}
-              />
-              <div>
-                <div className="text-sm font-semibold">
-                  {scanning
-                    ? "正在并发执行全量环境诊断..."
-                    : "点击右上角「重新体检」开始全面诊断"}
+            scanning ? (
+              <OverviewSkeleton isDark={isDark} />
+            ) : (
+              <div className={`${cardCls} flex items-center justify-between gap-4 p-6`}>
+                <div className="flex items-center gap-4">
+                  <StatusRing
+                    scanning={false}
+                    blockers={0}
+                    warnings={0}
+                    isDark={isDark}
+                  />
+                  <div>
+                    <div className="text-sm font-semibold">
+                      准备就绪，开始全面体检本地 AI 开发环境
+                    </div>
+                    <div className={`mt-1 text-xs ${textMuted}`}>
+                      涵盖：出口 IP 质量对比 · 开发与 AI 端点延迟 · 本地代理防呆 ·
+                      PATH 遮蔽 · 进程树与硬链接去重缓存
+                    </div>
+                  </div>
                 </div>
-                <div className={`mt-1 text-xs ${textMuted}`}>
-                  涵盖：出口 IP 质量对比 · 开发与 AI 端点延迟 · 本地代理防呆 · PATH
-                  遮蔽 · 进程树与硬链接去重缓存
-                </div>
+                <button
+                  type="button"
+                  onClick={() => runScan(settings.offline)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${primaryBtnCls}`}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>立即体检</span>
+                </button>
               </div>
-            </div>
+            )
           ) : (
             <>
               {page === "overview" && (
                 <div className="space-y-4">
-                  {/* 总览统一健康概览卡（合并核心健康度、计数筛选与最优先跳转） */}
+                  {/* 总览统一健康概览卡：聚焦单一结论与最优先行动，消除与下方清单的筛选重复 */}
                   {(() => {
                     const topAction = actionRequiredFindings[0] ?? null;
                     const topTarget: MainPage = topAction
@@ -1306,7 +1597,7 @@ export default function App() {
                     return (
                       <div className={`${cardCls} overflow-hidden`}>
                         <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-                          <div className="flex items-center gap-3.5">
+                          <div className="flex min-w-0 items-center gap-3.5">
                             <StatusRing
                               scanning={scanning}
                               blockers={blockers}
@@ -1317,109 +1608,59 @@ export default function App() {
                               }
                               isDark={isDark}
                             />
-                            <div>
-                              <div className="text-sm font-semibold">
+                            <div className="min-w-0">
+                              <div className="text-[15px] font-semibold tracking-[-0.01em]">
                                 {scanning
                                   ? "正在重新体检本地环境与网络链路..."
                                   : actionRequiredFindings.length > 0
                                     ? `发现 ${actionRequiredFindings.length} 项建议处理的故障或风险`
                                     : report.offline_mode
                                       ? "本地核心环境正常（离线未测网络）"
-                                      : "核心环境与网络正常"}
+                                      : "核心环境与网络运行正常"}
                               </div>
                               <div
-                                className={`mt-0.5 text-xs tabular-nums ${textMuted}`}
+                                className={`mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums ${textMuted}`}
                               >
-                                已识别 {snap!.tools.length} 个工具 · 可安全释放缓存{" "}
-                                {formatBytes(
-                                  report.cache_report.total_safe_cache_bytes,
-                                )}{" "}
-                                · 耗时 {formatSeconds(snap!.duration_ms)} ·
-                                更新于{" "}
-                                {new Date(
-                                  snap!.scanned_at_epoch_ms,
-                                ).toLocaleTimeString()}
+                                <span>已识别 {snap!.tools.length} 个工具</span>
+                                <span className="opacity-40">·</span>
+                                <span>
+                                  可安全释放{" "}
+                                  {formatBytes(
+                                    report.cache_report.total_safe_cache_bytes,
+                                  )}
+                                </span>
+                                <span className="opacity-40">·</span>
+                                <span>
+                                  耗时 {formatSeconds(snap!.duration_ms)}
+                                </span>
+                                <span className="opacity-40">·</span>
+                                <span>
+                                  更新于{" "}
+                                  {new Date(
+                                    snap!.scanned_at_epoch_ms,
+                                  ).toLocaleTimeString()}
+                                </span>
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFindingTierFilter((prev) =>
-                                  prev === "action_required"
-                                    ? "all"
-                                    : "action_required",
-                                )
-                              }
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
-                                findingTierFilter === "action_required"
-                                  ? subtleCls
-                                  : "hover:opacity-80"
-                              }`}
-                            >
-                              <span
-                                className={`h-2 w-2 rounded-full ${
-                                  actionRequiredFindings.length > 0
-                                    ? "bg-amber-400"
-                                    : "bg-emerald-400"
-                                }`}
-                              />
-                              <span className={textSecondary}>
-                                建议处理 {actionRequiredFindings.length}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFindingTierFilter((prev) =>
-                                  prev === "optional" ? "all" : "optional",
-                                )
-                              }
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
-                                findingTierFilter === "optional"
-                                  ? subtleCls
-                                  : "hover:opacity-80"
-                              }`}
-                            >
-                              <span className="h-2 w-2 rounded-full bg-zinc-400" />
-                              <span className={textSecondary}>
-                                可选优化 {optionalFindings.length}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {topAction && (
-                          <div
-                            className={`flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2 text-xs ${dividerCls} ${subtleCls}`}
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold ${badgeToneCls(
-                                  topAction.severity === "Blocker"
-                                    ? "danger"
-                                    : "warn",
-                                  isDark,
-                                )}`}
-                              >
-                                最优先
-                              </span>
-                              <span className="truncate font-semibold">
-                                {topAction.title}
-                              </span>
-                            </div>
+                          {topAction ? (
                             <button
                               type="button"
                               onClick={() => setPage(topTarget)}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${ghostBtnCls}`}
+                              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${primaryBtnCls}`}
                             >
-                              <span>前往处理</span>
-                              <ArrowRight className="h-3 w-3" />
+                              <span>处理最优先项</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
                             </button>
-                          </div>
-                        )}
+                          ) : (
+                            <StatusDot
+                              tone="ok"
+                              label="全部检查项健康"
+                              isDark={isDark}
+                            />
+                          )}
+                        </div>
                       </div>
                     );
                   })()}
@@ -1445,7 +1686,7 @@ export default function App() {
                       <div
                         className={`inline-flex items-center gap-1 rounded-lg p-0.5 text-xs ${
                           isDark
-                            ? "bg-[#15181E] ring-1 ring-white/[0.06]"
+                            ? "bg-[#15181F] ring-1 ring-white/[0.07]"
                             : "bg-[#EFF1F5] ring-1 ring-zinc-200/70"
                         }`}
                       >
@@ -1506,7 +1747,7 @@ export default function App() {
                             expanded={expandedFindings.has(f.id)}
                             privacyMask={settings.privacyMask}
                             onToggle={() => toggleEvidence(f.id)}
-                            onIgnore={() =>
+                            onIgnore={() => {
                               updateSettings({
                                 ignoredRuleCodes: Array.from(
                                   new Set([
@@ -1514,8 +1755,17 @@ export default function App() {
                                     f.rule_code,
                                   ]),
                                 ),
-                              })
-                            }
+                              });
+                              pushToast({
+                                tone: "info",
+                                title: "已忽略该检测规则",
+                                description: f.rule_code,
+                                action: {
+                                  label: "在设置中管理",
+                                  onClick: () => setPage("settings"),
+                                },
+                              });
+                            }}
                             onNavigate={setPage}
                             isDark={isDark}
                             subtleCls={subtleCls}
@@ -1722,12 +1972,44 @@ export default function App() {
             onChange={(e) => setGeneratedPrompt(e.target.value)}
             className={`mt-3 w-full select-text rounded-lg border p-3 font-mono text-xs leading-relaxed outline-none ${
               isDark
-                ? "border-white/[0.07] bg-[#0E1014] text-zinc-300"
-                : "border-zinc-200 bg-[#F6F7F9] text-zinc-800"
+                ? "border-white/[0.07] bg-[#0D0F13] text-zinc-300"
+                : "border-zinc-200 bg-[#F7F8FA] text-zinc-800"
             }`}
           />
         </div>
       </AppModal>
+
+      {/* 全局命令面板 (Ctrl+K) */}
+      <CommandPalette
+        open={showPalette}
+        onOpenChange={setShowPalette}
+        isDark={isDark}
+        privacyMask={settings.privacyMask}
+        report={report}
+        activeFindings={activeFindings}
+        pageIssueCounts={pageIssueCounts}
+        onNavigate={(nextPage) => {
+          setSearch("");
+          setPage(nextPage);
+        }}
+        onSearchAndNavigate={(nextPage, qStr) => {
+          setSearch(qStr);
+          setPage(nextPage);
+        }}
+        onRescan={() => void runScan(settings.offline)}
+        onToggleTheme={() =>
+          updateSettings({ theme: isDark ? "light" : "dark" })
+        }
+        onTogglePrivacy={togglePrivacyMask}
+        onOpenEmergency={openEmergency}
+      />
+
+      {/* 右下角全局轻提示 Toast */}
+      <ToastViewport
+        toasts={toasts}
+        onDismiss={dismissToast}
+        isDark={isDark}
+      />
     </div>
   );
 }
@@ -1760,14 +2042,16 @@ function OverviewKpiGrid({
   const lc = net.local_check;
   const sysProxy = describeSystemProxy(lc);
   const modeLabel = sysProxy.overviewModeLabel;
-  const egressBadge = isOffline
-    ? {
-        label: "离线未探测",
-        cls: badgeToneCls("neutral", isDark),
-      }
+  const egressStatus: {
+    label: string;
+    tone: "ok" | "warn" | "danger" | "info" | "neutral";
+    pill?: boolean;
+  } = isOffline
+    ? { label: "离线未探测", tone: "neutral" }
     : {
         label: sysProxy.overviewBadgeLabel,
-        cls: badgeToneCls(sysProxy.overviewBadgeTone, isDark),
+        tone: sysProxy.overviewBadgeTone,
+        pill: sysProxy.overviewBadgeTone === "warn" || sysProxy.overviewBadgeTone === "danger",
       };
 
   const shadows = report.path_report.command_shadows.filter(
@@ -1775,21 +2059,16 @@ function OverviewKpiGrid({
   ).length;
   const pathIssues =
     report.path_report.missing_count + report.path_report.duplicate_count;
-  const pathBadge =
+  const pathStatus: {
+    label: string;
+    tone: "ok" | "warn" | "danger" | "info" | "neutral";
+    pill?: boolean;
+  } =
     report.path_report.missing_count > 0
-      ? {
-          label: "含失效路径",
-          cls: badgeToneCls("warn", isDark),
-        }
+      ? { label: "含失效路径", tone: "warn", pill: true }
       : pathIssues > 0 || shadows > 0
-        ? {
-            label: "可优化",
-            cls: badgeToneCls("neutral", isDark),
-          }
-        : {
-            label: "健康",
-            cls: badgeToneCls("ok", isDark),
-          };
+        ? { label: "可优化", tone: "neutral" }
+        : { label: "健康", tone: "ok" };
 
   const pluginTotal = report.plugin_report?.plugins.length ?? 0;
   const mcpTotal = report.mcp_skill_report.mcp_servers.length;
@@ -1801,10 +2080,14 @@ function OverviewKpiGrid({
     report.plugin_report?.plugins.filter(
       (p) => p.health === "missing_entry" || p.health === "config_mismatch",
     ).length ?? 0;
-  const toolsBadge =
+  const toolsStatus: {
+    label: string;
+    tone: "ok" | "warn" | "danger" | "info" | "neutral";
+    pill?: boolean;
+  } =
     mcpIssues + mcpConfigErrors + pluginIssues > 0
-      ? { label: "需关注", cls: badgeToneCls("warn", isDark) }
-      : { label: "正常", cls: badgeToneCls("ok", isDark) };
+      ? { label: "需关注", tone: "warn", pill: true }
+      : { label: "正常", tone: "ok" };
 
   const readyToolsCount = report.snapshot.tools.filter(
     (t) => t.run_state !== "OrphanResidue",
@@ -1814,24 +2097,37 @@ function OverviewKpiGrid({
   ).length;
 
   const safeBytes = report.cache_report.total_safe_cache_bytes;
-  const cacheBadge =
+  const protectedBytes = report.cache_report.total_protected_bytes;
+  const cacheTotalForBar = safeBytes + protectedBytes;
+  const safeRatio =
+    cacheTotalForBar > 0 ? Math.min(100, Math.round((safeBytes / cacheTotalForBar) * 100)) : 0;
+  const cacheStatus: {
+    label: string;
+    tone: "ok" | "warn" | "danger" | "info" | "neutral";
+    pill?: boolean;
+  } =
     safeBytes >= 512 * 1024 * 1024
-      ? { label: "可清理", cls: badgeToneCls("ok", isDark) }
-      : { label: "正常", cls: badgeToneCls("neutral", isDark) };
+      ? { label: "可清理", tone: "info" }
+      : { label: "正常", tone: "ok" };
 
   const items: Array<{
     title: string;
     icon: typeof Globe;
-    badge: { label: string; cls: string };
+    status: {
+      label: string;
+      tone: "ok" | "warn" | "danger" | "info" | "neutral";
+      pill?: boolean;
+    };
     value: string;
     mono: boolean;
     sub: string;
     target: MainPage;
+    barRatio?: number;
   }> = [
     {
       title: "网络诊断",
       icon: Globe,
-      badge: egressBadge,
+      status: egressStatus,
       value: egressVal,
       mono: Boolean(egress),
       sub: isOffline
@@ -1848,7 +2144,7 @@ function OverviewKpiGrid({
     {
       title: "环境变量",
       icon: Terminal,
-      badge: pathBadge,
+      status: pathStatus,
       value: pathIssues === 0 ? "结构健康" : `${pathIssues} 项冗余或失效`,
       mono: false,
       sub: `命令遮蔽 ${shadows} 项 · 临时注入 ${report.path_report.dynamic_entries.length}`,
@@ -1857,7 +2153,7 @@ function OverviewKpiGrid({
     {
       title: "AI 工具",
       icon: Cpu,
-      badge: toolsBadge,
+      status: toolsStatus,
       value: `${readyToolsCount} 个已安装`,
       mono: false,
       sub: `${orphanToolsCount > 0 ? `疑似残留 ${orphanToolsCount} · ` : ""}插件 ${pluginTotal} · MCP ${mcpTotal} · Skill ${report.mcp_skill_report.skills.length}`,
@@ -1866,13 +2162,14 @@ function OverviewKpiGrid({
     {
       title: "缓存清理",
       icon: HardDrive,
-      badge: cacheBadge,
+      status: cacheStatus,
       value: formatBytes(safeBytes),
       mono: false,
       sub: `残留 ${formatBytes(
         report.cache_report.total_orphan_bytes,
-      )} · 受保护 ${formatBytes(report.cache_report.total_protected_bytes)}`,
+      )} · 受保护 ${formatBytes(protectedBytes)}`,
       target: "caches",
+      barRatio: cacheTotalForBar > 0 ? safeRatio : undefined,
     },
   ];
 
@@ -1885,28 +2182,44 @@ function OverviewKpiGrid({
             key={item.title}
             type="button"
             onClick={() => onNavigate(item.target)}
-            className={`${cardCls} px-4 py-3.5 text-left transition ${
+            className={`group ${cardCls} relative flex flex-col justify-between px-4 py-3.5 text-left transition ${
               isDark
-                ? "hover:border-white/[0.16] hover:bg-[#17171B]"
-                : "hover:border-zinc-300"
+                ? "hover:border-white/[0.15] hover:bg-[#191D26]"
+                : "hover:border-zinc-300/90 hover:shadow-[0_3px_10px_-2px_rgba(15,23,42,0.07)]"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
               <span
-                className={`flex items-center gap-1.5 text-xs ${textSecondary}`}
+                className={`flex items-center gap-1.5 text-xs font-semibold ${textSecondary}`}
               >
                 <Icon className={`h-4 w-4 ${textMuted}`} />
                 <span>{item.title}</span>
               </span>
-              <span
-                className={`rounded px-2 py-0.5 text-xs font-semibold ${item.badge.cls}`}
-              >
-                {item.badge.label}
+              <span className="flex items-center gap-1">
+                {item.status.pill ? (
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-xs font-semibold leading-none ${badgeToneCls(
+                      item.status.tone,
+                      isDark,
+                    )}`}
+                  >
+                    {item.status.label}
+                  </span>
+                ) : (
+                  <StatusDot
+                    tone={item.status.tone}
+                    label={item.status.label}
+                    isDark={isDark}
+                  />
+                )}
+                <ArrowUpRight
+                  className={`h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-70 ${textMuted}`}
+                />
               </span>
             </div>
             <div
-              className={`mt-2 truncate text-[17px] font-semibold tabular-nums ${
-                item.mono ? "font-mono" : ""
+              className={`mt-2.5 truncate text-[19px] font-semibold tracking-[-0.02em] tabular-nums ${
+                item.mono ? "font-mono text-[18px]" : ""
               }`}
             >
               {item.value}
@@ -1914,6 +2227,20 @@ function OverviewKpiGrid({
             <div className={`mt-1 truncate text-xs tabular-nums ${textMuted}`}>
               {item.sub}
             </div>
+            {item.barRatio !== undefined && (
+              <div
+                className={`mt-2.5 h-[3px] w-full overflow-hidden rounded-full ${
+                  isDark ? "bg-white/[0.07]" : "bg-zinc-200/75"
+                }`}
+              >
+                <div
+                  className={`h-full rounded-full ${
+                    isDark ? "bg-[#5A84EB]" : "bg-[#3A62C4]"
+                  }`}
+                  style={{ width: `${Math.max(6, item.barRatio)}%` }}
+                />
+              </div>
+            )}
           </button>
         );
       })}
@@ -1971,20 +2298,34 @@ function FindingRow({
               : { label: "AI 工具", page: "tools" as MainPage };
 
   return (
-    <div className="px-4 py-3.5">
+    <div
+      className={`group px-4 py-3.5 transition-colors ${
+        isDark ? "hover:bg-white/[0.02]" : "hover:bg-zinc-50/70"
+      }`}
+    >
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span
-              className={`shrink-0 rounded px-2 py-0.5 text-xs font-semibold ${sev.cls}`}
-            >
-              {sev.label}
-            </span>
-            <span className="truncate text-[13.5px] font-semibold">
+            {tier === "optional" ? (
+              <StatusDot
+                tone="neutral"
+                label="可选优化"
+                isDark={isDark}
+              />
+            ) : (
+              <span
+                className={`shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold leading-none ${sev.cls}`}
+              >
+                {sev.label}
+              </span>
+            )}
+            <span className="truncate text-sm font-semibold">
               {maskPublicIp(maskPath(finding.title, privacyMask), privacyMask)}
             </span>
           </div>
-          <div className={`mt-1 text-xs ${textSecondary}`}>{impactText}</div>
+          <div className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
+            {impactText}
+          </div>
           <div className={`mt-0.5 truncate text-xs ${textMuted}`}>
             {finding.affected_tools.length > 0
               ? `涉及：${finding.affected_tools.join(" · ")} · `
@@ -2006,10 +2347,10 @@ function FindingRow({
             type="button"
             onClick={onIgnore}
             title="加入忽略列表（可在设置 -> 规则管理中恢复）"
-            className={`rounded-lg px-2 py-1 text-xs transition ${
+            className={`rounded-lg px-2 py-1 text-xs font-medium transition ${
               isDark
-                ? "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
-                : "text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900"
+                ? "text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100"
+                : "text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-950"
             }`}
           >
             忽略
@@ -2017,10 +2358,10 @@ function FindingRow({
           <button
             type="button"
             onClick={onToggle}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition ${
               isDark
-                ? "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
-                : "text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900"
+                ? "text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100"
+                : "text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-950"
             }`}
           >
             {expanded ? (

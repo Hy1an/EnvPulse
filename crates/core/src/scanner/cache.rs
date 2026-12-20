@@ -2,7 +2,7 @@ use crate::model::{
     CacheHealthReport, CacheItemReport, CacheRiskLevel, Confidence, Evidence, Finding, Severity,
 };
 use crate::platform::PlatformAdapter;
-use crate::rules::{expand_path_vars, AgentsRuleSet, CachesRuleSet};
+use crate::rules::{builtin_default_rules, expand_path_vars, AgentsRuleSet, CachesRuleSet};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -507,8 +507,13 @@ pub fn is_unsafe_orphan_dir(
     agent_rules: Option<&AgentsRuleSet>,
 ) -> bool {
     let dir_norm = norm_path_str(dir);
+    let (builtin_agents, builtin_caches) = builtin_default_rules();
 
-    for target in &cache_rules.cache_target {
+    for target in cache_rules
+        .cache_target
+        .iter()
+        .chain(builtin_caches.cache_target.iter())
+    {
         if matches!(
             target.risk_level,
             CacheRiskLevel::ProtectedAsset | CacheRiskLevel::Restricted
@@ -524,7 +529,7 @@ pub fn is_unsafe_orphan_dir(
         }
     }
 
-    if let Some(agents) = agent_rules {
+    let check_agents = |agents: &AgentsRuleSet| -> bool {
         if let Some(owner) = agents.agent.iter().find(|a| a.id == owner_tool_id) {
             if owner.allow_orphan_cleanup == Some(false) {
                 return true;
@@ -550,6 +555,16 @@ pub fn is_unsafe_orphan_dir(
                     return true;
                 }
             }
+        }
+        false
+    };
+
+    if check_agents(&builtin_agents) {
+        return true;
+    }
+    if let Some(agents) = agent_rules {
+        if check_agents(agents) {
+            return true;
         }
     }
 
@@ -640,23 +655,20 @@ pub fn scan_caches_with_agent_rules(
                     path_is_same_or_under_norm(&cfg_norm, p_norm)
                         || path_is_same_or_under_norm(p_norm, &cfg_norm)
                 }) {
-                    let total = tool.disk_usage.core_bytes
-                        + tool.disk_usage.safe_cache_bytes
-                        + tool.disk_usage.protected_data_bytes;
-                    if total > 0 {
-                        let (_, file_count) = measure_dirs_bytes_cached(
-                            std::slice::from_ref(cfg),
-                            false,
-                            platform,
-                            dir_cache,
-                        );
+                    let (cfg_bytes, file_count) = measure_dirs_bytes_cached(
+                        std::slice::from_ref(cfg),
+                        false,
+                        platform,
+                        dir_cache,
+                    );
+                    if cfg_bytes > 0 {
                         items.push(CacheItemReport {
                             id: format!("orphan_{}", tool.tool_id),
                             display_name: format!("{} 疑似卸载残留目录", tool.display_name),
                             owner_tool: tool.tool_id.clone(),
                             risk_level: CacheRiskLevel::OrphanResidue,
                             paths: vec![cfg.clone()],
-                            size_bytes: total,
+                            size_bytes: cfg_bytes,
                             file_count,
                             hardlink_deduped: false,
                             description: format!(

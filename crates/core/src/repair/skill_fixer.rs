@@ -1,10 +1,13 @@
 use crate::model::{FileDiff, FixPlan, TargetFingerprint, VerifyStatus};
-use crate::platform::{is_path_cloud_placeholder_native, PlatformAdapter, PlatformKind};
+use crate::platform::{
+    current_platform, is_path_cloud_placeholder_native, PlatformAdapter, PlatformKind,
+};
 use crate::repair::guard::{
     assert_fingerprints_unchanged, compute_text_fingerprint, SafeFixer, SnapshotReceipt,
 };
 use crate::repair::snapshot::{
-    copy_dir_recursive, record_after_fingerprints_in, rollback_snapshot_with_platform_force_in,
+    copy_dir_recursive, is_link_like_with_platform, record_after_fingerprints_in,
+    rollback_snapshot_with_platform_force_in,
 };
 use crate::rules::{app_data_dir, expand_path_vars, AgentRule, AgentsRuleSet};
 use anyhow::{Context, Result};
@@ -19,7 +22,36 @@ pub fn default_shared_skills_dir() -> PathBuf {
     app_data_dir().join("skills")
 }
 
-/// 校验 Skill 名称合法性，阻断路径遍历、内置 .system 目录与非法 Windows 文件名
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// 校验 Skill 名称合法性，阻断路径遍历、内置 .system 目录与非法 Windows 文件名/保留设备名
 pub fn validate_skill_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 128
@@ -28,12 +60,16 @@ pub fn validate_skill_name(name: &str) -> Result<()> {
         || name.eq_ignore_ascii_case(".system")
         || name.ends_with('.')
         || name.ends_with(' ')
-        || name
-            .chars()
-            .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || (c as u32) < 0x20)
+        || is_windows_reserved_device_name(name)
+        || name.chars().any(|c| {
+            matches!(
+                c,
+                '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\0'
+            ) || (c as u32) < 0x20
+        })
     {
         anyhow::bail!(
-            "非法的 Skill 名称（禁止包含路径分隔符、控制字符、'.system' 或 '..'）: {name}"
+            "非法的 Skill 名称（禁止包含路径分隔符、Windows 非法字符/保留名、控制字符、'.system' 或 '..'）: {name}"
         );
     }
     Ok(())
@@ -60,8 +96,12 @@ fn ensure_writable_skill_path(path: &Path, label: &str) -> Result<()> {
 
 /// 计算目录确定性内容指纹（按排序后的相对路径 + 文件字节计算 SHA-256，忽略 .git / .DS_Store / __pycache__，跳过符号链接与云盘占位）
 pub fn compute_dir_content_sha256(dir: &Path) -> Option<String> {
+    let plat = current_platform();
     let md = fs::symlink_metadata(dir).ok()?;
-    if md.file_type().is_symlink() || !md.is_dir() || is_path_cloud_placeholder_native(dir) {
+    if is_link_like_with_platform(Some(plat.as_ref()), dir)
+        || !md.is_dir()
+        || is_path_cloud_placeholder_native(dir)
+    {
         return None;
     }
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -305,7 +345,7 @@ impl<'a> SkillSyncFixer<'a> {
                     return Vec::new();
                 }
                 if let Ok(meta) = fs::symlink_metadata(&dest) {
-                    if meta.is_dir() && !meta.file_type().is_symlink() {
+                    if meta.is_dir() && !is_link_like_with_platform(Some(self.platform), &dest) {
                         return vec![dest];
                     }
                 }
@@ -315,7 +355,9 @@ impl<'a> SkillSyncFixer<'a> {
                 target_link_path, ..
             } => {
                 if let Ok(meta) = fs::symlink_metadata(target_link_path) {
-                    if meta.is_dir() && !meta.file_type().is_symlink() {
+                    if meta.is_dir()
+                        && !is_link_like_with_platform(Some(self.platform), target_link_path)
+                    {
                         return vec![target_link_path.clone()];
                     }
                 }
@@ -425,12 +467,16 @@ impl SafeFixer for SkillSyncFixer<'_> {
                         finding_id: format!("SKILL_PROMOTE_{skill_name}"),
                         summary: format!("提升 Skill「{skill_name}」至共享源库"),
                         impact: Some(
-                            "将基准 Skill 复制到共享源库作为唯一真源，原目录内容不受任何影响。"
-                                .to_string(),
+                            if existed {
+                                "将覆盖共享源库已有同名目录，原目录将先自动备份至快照并支持回滚。"
+                            } else {
+                                "将基准 Skill 复制到共享源库作为唯一真源，原目录内容不受任何影响。"
+                            }
+                            .to_string(),
                         ),
                         diffs: vec![diff],
                         requires_elevation: false,
-                        can_rollback: false,
+                        can_rollback: existed,
                     },
                     vec![fp],
                 ))
@@ -511,9 +557,9 @@ impl SafeFixer for SkillSyncFixer<'_> {
             } => {
                 validate_skill_name(skill_name)?;
                 ensure_writable_skill_path(target_link_path, "目标 Skill 路径")?;
-                let meta = fs::symlink_metadata(target_link_path)
+                let _meta = fs::symlink_metadata(target_link_path)
                     .with_context(|| format!("目标链接不存在: {}", target_link_path.display()))?;
-                if !meta.file_type().is_symlink() {
+                if !is_link_like_with_platform(Some(self.platform), target_link_path) {
                     anyhow::bail!(
                         "安全拦截：{} 是独立实体目录而非链接，请勿通过拆链删除",
                         target_link_path.display()
@@ -575,8 +621,8 @@ impl SafeFixer for SkillSyncFixer<'_> {
                     format!("无法读取源 Skill 目录内容: {}", source_dir.display())
                 })?;
 
-                if let Ok(md) = fs::symlink_metadata(&dest) {
-                    if md.file_type().is_symlink() {
+                if fs::symlink_metadata(&dest).is_ok() {
+                    if is_link_like_with_platform(Some(self.platform), &dest) {
                         self.platform.delete_skill_link(&dest)?;
                     } else {
                         self.platform.move_to_safe_trash(&dest)?;
@@ -636,7 +682,7 @@ impl SafeFixer for SkillSyncFixer<'_> {
                     // 指向其他目标的旧链接：先安全拆链
                     self.platform.delete_skill_link(target_link_path)?;
                 } else if let Ok(meta) = fs::symlink_metadata(target_link_path) {
-                    if meta.file_type().is_symlink() {
+                    if is_link_like_with_platform(Some(self.platform), target_link_path) {
                         // 断链的 Junction/Symlink：安全拆除
                         self.platform.delete_skill_link(target_link_path)?;
                     } else if meta.is_dir() {
@@ -780,7 +826,7 @@ pub fn unify_skill_plan(
         );
         fps.push(helper.compute_target_fingerprint(&shared_dest));
         if let Ok(md) = fs::symlink_metadata(&shared_dest) {
-            if md.is_dir() && !md.file_type().is_symlink() {
+            if md.is_dir() && !is_link_like_with_platform(Some(platform), &shared_dest) {
                 dirs_to_backup.push(shared_dest.clone());
             }
         }
@@ -828,7 +874,7 @@ pub fn unify_skill_plan(
         }
 
         if let Ok(meta) = fs::symlink_metadata(&target_link_path) {
-            if meta.is_dir() && !meta.file_type().is_symlink() {
+            if meta.is_dir() && !is_link_like_with_platform(Some(platform), &target_link_path) {
                 dirs_to_backup.push(target_link_path.clone());
             }
         }
@@ -965,8 +1011,8 @@ pub fn unify_skill_apply(
 
     // 2. 若基准目录不在共享源库内，先复制进共享源库（严禁在移入回收站前覆盖自身）
     if !paths_equivalent(baseline_source_dir, &shared_dest) {
-        if let Ok(md) = fs::symlink_metadata(&shared_dest) {
-            if md.file_type().is_symlink() {
+        if fs::symlink_metadata(&shared_dest).is_ok() {
+            if is_link_like_with_platform(Some(platform), &shared_dest) {
                 platform.delete_skill_link(&shared_dest)?;
             } else {
                 platform.move_to_safe_trash(&shared_dest)?;
@@ -997,7 +1043,7 @@ pub fn unify_skill_apply(
                 )));
             }
         } else if let Ok(meta) = fs::symlink_metadata(&target_link_path) {
-            if meta.file_type().is_symlink() {
+            if is_link_like_with_platform(Some(platform), &target_link_path) {
                 if let Err(e) = platform.delete_skill_link(&target_link_path) {
                     return Ok(rollback_with(format!(
                         "拆除 {} 断链失败: {e}",

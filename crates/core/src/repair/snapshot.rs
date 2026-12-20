@@ -780,7 +780,11 @@ pub fn create_snapshot_full_in(
 
     let meta_json = serde_json::to_string_pretty(&meta)?;
     atomic_write_bytes(&snap_dir.join("meta.json"), meta_json.as_bytes())?;
-    prune_old_entries(snapshots_root, "snap_", 30);
+    let keep = snapshots_root
+        .parent()
+        .map(load_snapshot_retention_in)
+        .unwrap_or(DEFAULT_SNAPSHOT_RETENTION);
+    prune_old_entries(snapshots_root, "snap_", keep);
 
     let planned_diffs_after = meta
         .diffs
@@ -794,14 +798,25 @@ pub fn create_snapshot_full_in(
     ))
 }
 
+pub(crate) fn is_link_like_with_platform(
+    platform: Option<&dyn PlatformAdapter>,
+    path: &Path,
+) -> bool {
+    if platform.is_some_and(|p| p.read_skill_link_target(path).is_some()) {
+        return true;
+    }
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    let plat = current_platform();
     fs::create_dir_all(dst)?;
     for entry_res in fs::read_dir(src)? {
         let entry = entry_res?;
         let file_type = entry.file_type()?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        if file_type.is_symlink() {
+        if file_type.is_symlink() || is_link_like_with_platform(Some(plat.as_ref()), &src_path) {
             continue;
         }
         if file_type.is_dir() {
@@ -829,6 +844,39 @@ pub fn record_after_fingerprints_in(
     let updated = serde_json::to_string_pretty(&meta)?;
     atomic_write_bytes(&meta_path, updated.as_bytes())?;
     Ok(())
+}
+
+pub fn update_snapshot_audit_in(
+    snapshots_root: &Path,
+    snapshot_id: &str,
+    description: &str,
+    diffs: &[FileDiff],
+) -> Result<()> {
+    validate_safe_id(snapshot_id)?;
+    let meta_path = snapshots_root.join(snapshot_id).join("meta.json");
+    if !meta_path.is_file() {
+        anyhow::bail!("找不到待更新的审计快照: {snapshot_id}");
+    }
+    let raw = fs::read_to_string(&meta_path)?;
+    let mut meta: SnapshotMeta = serde_json::from_str(&raw)?;
+    meta.description = description.to_string();
+    meta.diffs = diffs.to_vec();
+    let updated = serde_json::to_string_pretty(&meta)?;
+    atomic_write_bytes(&meta_path, updated.as_bytes())?;
+    Ok(())
+}
+
+pub fn update_snapshot_audit(
+    snapshot_id: &str,
+    description: &str,
+    diffs: &[FileDiff],
+) -> Result<()> {
+    update_snapshot_audit_in(
+        &app_data_dir().join("snapshots"),
+        snapshot_id,
+        description,
+        diffs,
+    )
 }
 
 pub fn list_snapshots() -> Result<Vec<SnapshotMeta>> {
@@ -989,6 +1037,7 @@ pub(crate) fn read_user_path_for_uri(
 }
 
 fn verify_dir_restored_recursive(bak_dir: &Path, target_dir: &Path) -> bool {
+    let plat = current_platform();
     let Ok(rd_bak) = fs::read_dir(bak_dir) else {
         return false;
     };
@@ -997,12 +1046,12 @@ fn verify_dir_restored_recursive(bak_dir: &Path, target_dir: &Path) -> bool {
         let Ok(ft) = entry.file_type() else {
             return false;
         };
-        if ft.is_symlink() {
+        let bak_path = entry.path();
+        if ft.is_symlink() || is_link_like_with_platform(Some(plat.as_ref()), &bak_path) {
             continue;
         }
         let name = entry.file_name();
         expected_names.insert(name.clone());
-        let bak_path = entry.path();
         let target_path = target_dir.join(&name);
         if ft.is_dir() {
             if !target_path.is_dir() || !verify_dir_restored_recursive(&bak_path, &target_path) {
@@ -1193,10 +1242,8 @@ pub fn rollback_snapshot_with_platform_force_in(
 
     // 3.5 安全拆除本次新建的 Skill 链接 + 还原覆盖前备份的独立目录
     for link_path in &meta.created_links {
-        if let Ok(md) = fs::symlink_metadata(link_path) {
-            let is_link =
-                platform.read_skill_link_target(link_path).is_some() || md.file_type().is_symlink();
-            if is_link {
+        if fs::symlink_metadata(link_path).is_ok() {
+            if is_link_like_with_platform(Some(platform), link_path) {
                 platform.delete_skill_link(link_path)?;
             } else {
                 platform.move_to_safe_trash(link_path)?;
@@ -1207,10 +1254,7 @@ pub fn rollback_snapshot_with_platform_force_in(
 
     for db in &meta.dir_backups {
         let bak_dir = snap_dir.join(&db.backup_dirname);
-        let is_link = platform.read_skill_link_target(&db.original_path).is_some()
-            || fs::symlink_metadata(&db.original_path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
+        let is_link = is_link_like_with_platform(Some(platform), &db.original_path);
         if is_link {
             platform.delete_skill_link(&db.original_path)?;
         } else if db.original_path.exists() {
@@ -1363,6 +1407,41 @@ pub fn save_ignored_findings_in(data_dir: &Path, codes: &[String]) -> Result<()>
     let json = serde_json::to_string_pretty(&deduped)?;
     atomic_write_bytes(&data_dir.join("ignored_findings.json"), json.as_bytes())?;
     Ok(())
+}
+
+pub const DEFAULT_SNAPSHOT_RETENTION: usize = 30;
+pub const MIN_SNAPSHOT_RETENTION: usize = 5;
+pub const MAX_SNAPSHOT_RETENTION: usize = 200;
+
+pub fn clamp_snapshot_retention(limit: usize) -> usize {
+    limit.clamp(MIN_SNAPSHOT_RETENTION, MAX_SNAPSHOT_RETENTION)
+}
+
+pub fn load_snapshot_retention_in(data_dir: &Path) -> usize {
+    let path = data_dir.join("snapshot_retention.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return DEFAULT_SNAPSHOT_RETENTION;
+    };
+    serde_json::from_str::<usize>(&raw)
+        .map(clamp_snapshot_retention)
+        .unwrap_or(DEFAULT_SNAPSHOT_RETENTION)
+}
+
+pub fn save_snapshot_retention_in(data_dir: &Path, limit: usize) -> Result<usize> {
+    let clamped = clamp_snapshot_retention(limit);
+    fs::create_dir_all(data_dir)?;
+    let json = serde_json::to_string_pretty(&clamped)?;
+    atomic_write_bytes(&data_dir.join("snapshot_retention.json"), json.as_bytes())?;
+    prune_old_entries(&data_dir.join("snapshots"), "snap_", clamped);
+    Ok(clamped)
+}
+
+pub fn load_snapshot_retention() -> usize {
+    load_snapshot_retention_in(&app_data_dir())
+}
+
+pub fn save_snapshot_retention(limit: usize) -> Result<usize> {
+    save_snapshot_retention_in(&app_data_dir(), limit)
 }
 
 pub fn load_ignored_findings() -> Vec<String> {

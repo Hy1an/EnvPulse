@@ -138,6 +138,14 @@ pub async fn test_byok_connection_with_protocol(
             latency_ms: 0,
         };
     }
+    if parsed.scheme() == "http" && !is_local_base_url(trimmed) {
+        return ByokTestResult {
+            ok: false,
+            message: "安全拦截：远程诊断模型接口必须使用 https:// 加密传输（仅本机 127.0.0.1 / localhost 允许 http://）"
+                .to_string(),
+            latency_ms: 0,
+        };
+    }
 
     let key = unsaved_api_key
         .map(|s| s.trim().to_string())
